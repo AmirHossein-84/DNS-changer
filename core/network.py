@@ -1,6 +1,7 @@
 import ctypes
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -22,6 +23,42 @@ def is_admin() -> bool:
         return os.geteuid() == 0
     except Exception:
         return False
+
+
+def is_networkmanager_available() -> bool:
+    """Checks whether nmcli is installed and NetworkManager daemon is reachable."""
+    if not IS_LINUX:
+        return False
+    if not shutil.which("nmcli"):
+        return False
+    try:
+        res = subprocess.run(["nmcli", "general", "status"], capture_output=True, text=True, timeout=2)
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def _run_nmcli(args: List[str], timeout: Optional[int] = None) -> subprocess.CompletedProcess:
+    """Helper to run nmcli commands safely with argument lists and privilege fallback if needed."""
+    cmd = ["nmcli"] + args
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, returncode=1, stdout="", stderr="Command timed out")
+    except Exception as e:
+        return subprocess.CompletedProcess(cmd, returncode=1, stdout="", stderr=str(e))
+
+    if res.returncode != 0 and any(
+        err_keyword in (res.stderr or "").lower()
+        for err_keyword in ("insufficient privileges", "not authorized", "permission denied", "authorization")
+    ):
+        if not is_admin() and shutil.which("sudo"):
+            try:
+                res_sudo = subprocess.run(["sudo", "nmcli"] + args, capture_output=True, text=True, timeout=timeout)
+                return res_sudo
+            except Exception:
+                pass
+    return res
 
 
 def elevate_privileges() -> bool:
@@ -89,11 +126,226 @@ def get_all_adapters_and_config() -> Tuple[List[Dict[str, str]], Optional[str], 
     """
     Performs a single-pass, high-speed query to retrieve all network adapters,
     current DNS settings, and automatically identifies the primary active adapter.
-    Cross-platform support for Windows (netsh) and macOS (networksetup).
+    Cross-platform support for Windows (netsh), macOS (networksetup), and Linux (NetworkManager).
     """
     if IS_MACOS:
         return _get_macos_adapters_and_config()
+    elif IS_LINUX:
+        return _get_linux_adapters_and_config()
     return _get_windows_adapters_and_config()
+
+
+def _get_linux_adapters_and_config() -> Tuple[List[Dict[str, str]], Optional[str], Dict[str, Dict[str, any]]]:
+    """Linux implementation of adapter discovery and DNS inspection using NetworkManager (nmcli) and resolvectl."""
+    adapters = []
+    dns_configs = {}
+    primary_name = None
+    local_active_ip = get_active_route_local_ip()
+
+    if not shutil.which("nmcli"):
+        return adapters, primary_name, dns_configs
+
+    try:
+        # 1. Parse network devices and their IP / DNS properties
+        devices: Dict[str, Dict[str, any]] = {}
+        dev_res = subprocess.run(["nmcli", "dev", "show"], capture_output=True, text=True)
+        current_dev = None
+        if dev_res.returncode == 0:
+            for line in dev_res.stdout.splitlines():
+                line_str = line.strip()
+                if not line_str or ":" not in line_str:
+                    continue
+                key, val = line_str.split(":", 1)
+                key, val = key.strip(), val.strip()
+                if key == "GENERAL.DEVICE":
+                    current_dev = val
+                    devices[current_dev] = {
+                        "type": "",
+                        "state": "",
+                        "connection": "",
+                        "ips": [],
+                        "gateways": [],
+                        "dns": [],
+                        "dhcp_dns": [],
+                    }
+                elif current_dev:
+                    d = devices[current_dev]
+                    if key == "GENERAL.TYPE":
+                        d["type"] = val
+                    elif key == "GENERAL.STATE":
+                        d["state"] = val
+                    elif key == "GENERAL.CONNECTION":
+                        d["connection"] = val if val != "--" else ""
+                    elif key.startswith("IP4.ADDRESS"):
+                        ip = val.split("/")[0].strip()
+                        if IP_PATTERN.match(ip) and not ip.startswith("0.") and not ip.startswith("169.254."):
+                            d["ips"].append(ip)
+                    elif key == "IP4.GATEWAY":
+                        if val != "--" and IP_PATTERN.match(val) and not val.startswith("0.") and not val.startswith("255."):
+                            d["gateways"].append(val)
+                    elif key.startswith("IP4.DNS"):
+                        if IP_PATTERN.match(val) and not val.startswith("0.") and not val.startswith("255."):
+                            d["dns"].append(val)
+                    elif "domain_name_servers" in val:
+                        for f in IP_PATTERN.findall(val):
+                            if not f.startswith("0.") and not f.startswith("255.") and f not in d["dhcp_dns"]:
+                                d["dhcp_dns"].append(f)
+
+        # 2. Supplement device DNS from resolvectl if available
+        if shutil.which("resolvectl"):
+            try:
+                resolv_res = subprocess.run(["resolvectl", "status"], capture_output=True, text=True)
+                if resolv_res.returncode == 0:
+                    curr_link_dev = None
+                    for r_line in resolv_res.stdout.splitlines():
+                        link_match = re.match(r"^Link\s+\d+\s+\(([^)]+)\)", r_line.strip())
+                        if link_match:
+                            curr_link_dev = link_match.group(1).strip()
+                        elif curr_link_dev and curr_link_dev in devices:
+                            if "DNS Servers:" in r_line or "Current DNS Server:" in r_line:
+                                for ip in IP_PATTERN.findall(r_line):
+                                    if (
+                                        not ip.startswith("0.")
+                                        and not ip.startswith("255.")
+                                        and ip not in devices[curr_link_dev]["dns"]
+                                    ):
+                                        devices[curr_link_dev]["dns"].append(ip)
+            except Exception:
+                pass
+
+        # 3. Parse NetworkManager connection profiles
+        con_res = subprocess.run(
+            ["nmcli", "-t", "-f", "UUID,NAME,DEVICE,TYPE,STATE,ACTIVE", "con", "show"],
+            capture_output=True,
+            text=True,
+        )
+        if con_res.returncode != 0:
+            return adapters, primary_name, dns_configs
+
+        ignored_types = {"loopback", "bridge", "bond", "team", "veth", "dummy"}
+        ignored_dev_prefixes = ("lo", "docker", "br-", "veth")
+
+        for line in con_res.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split(":")
+            if len(parts) < 6:
+                continue
+            uuid = parts[0]
+            active_str = parts[-1].strip().lower()
+            state_str_raw = parts[-2].strip().lower()
+            c_type = parts[-3].strip().lower()
+            c_device = parts[-4].strip()
+            c_name = ":".join(parts[1:-4]).replace(r"\:", ":").strip()
+
+            if c_type in ignored_types or any(c_device.startswith(p) for p in ignored_dev_prefixes):
+                continue
+            if c_type in ("tun", "tap") and active_str != "yes":
+                continue
+
+            is_connected = (active_str == "yes" or state_str_raw == "activated")
+            state_str = "Connected" if is_connected else "Disconnected"
+
+            if "wifi" in c_type or "802-11" in c_type:
+                adapter_type = "Wireless"
+            elif "vpn" in c_type or "wireguard" in c_type or "tun" in c_type:
+                adapter_type = "VPN"
+            else:
+                adapter_type = "Dedicated"
+
+            # Query static DNS settings of connection profile
+            static_dns = []
+            is_static = False
+            prop_res = subprocess.run(
+                ["nmcli", "-t", "-f", "ipv4.dns,ipv4.ignore-auto-dns", "connection", "show", uuid],
+                capture_output=True,
+                text=True,
+            )
+            if prop_res.returncode == 0:
+                for p_line in prop_res.stdout.splitlines():
+                    if p_line.startswith("ipv4.dns:"):
+                        v = p_line.split(":", 1)[1].strip()
+                        if v and v != "--":
+                            for ip in IP_PATTERN.findall(v):
+                                if ip not in static_dns and not ip.startswith("0.") and not ip.startswith("255."):
+                                    static_dns.append(ip)
+                    elif p_line.startswith("ipv4.ignore-auto-dns:"):
+                        v = p_line.split(":", 1)[1].strip().lower()
+                        if v in ("yes", "true", "1"):
+                            is_static = True
+
+            if static_dns:
+                is_static = True
+
+            iface_ips = []
+            gateway_ips = []
+            dhcp_dns = []
+            dev_dns = []
+
+            if c_device and c_device in devices:
+                dev_info = devices[c_device]
+                iface_ips = dev_info["ips"]
+                gateway_ips = dev_info["gateways"]
+                dhcp_dns = dev_info["dhcp_dns"]
+                dev_dns = dev_info["dns"]
+
+            dns_servers = static_dns if (is_static and static_dns) else (dhcp_dns if dhcp_dns else (dev_dns if dev_dns else static_dns))
+            is_dhcp = not is_static
+            is_router_default = (not dns_servers) or (
+                not is_static and len(dns_servers) == 1 and (
+                    dns_servers[0] in gateway_ips
+                    or dns_servers[0].startswith("192.168.")
+                    or dns_servers[0].startswith("10.")
+                    or dns_servers[0].startswith("172.16.")
+                )
+            )
+
+            dns_configs[c_name] = {
+                "servers": dns_servers,
+                "static_servers": static_dns,
+                "dhcp_servers": dhcp_dns,
+                "is_static": is_static,
+                "is_dhcp": is_dhcp,
+                "is_router_default": is_router_default,
+                "ips": iface_ips,
+                "gateways": gateway_ips,
+            }
+
+            adapters.append({
+                "name": c_name,
+                "admin_state": "Enabled",
+                "state": state_str,
+                "type": adapter_type,
+            })
+
+            if local_active_ip and local_active_ip in iface_ips:
+                if not primary_name or adapter_type != "VPN":
+                    primary_name = c_name
+
+        # Fallback for primary adapter
+        if not primary_name and adapters:
+            for a in adapters:
+                if a.get("state") == "Connected" and a.get("type") in ("Wireless", "Dedicated"):
+                    primary_name = a["name"]
+                    break
+            if not primary_name:
+                for a in adapters:
+                    if a.get("state") == "Connected":
+                        primary_name = a["name"]
+                        break
+            if not primary_name:
+                for a in adapters:
+                    if a.get("type") in ("Wireless", "Dedicated"):
+                        primary_name = a["name"]
+                        break
+            if not primary_name:
+                primary_name = adapters[0]["name"]
+
+    except Exception:
+        pass
+
+    return adapters, primary_name, dns_configs
 
 
 def _get_macos_adapters_and_config() -> Tuple[List[Dict[str, str]], Optional[str], Dict[str, Dict[str, any]]]:
@@ -385,6 +637,78 @@ def get_current_dns(adapter_name: str) -> Dict[str, any]:
         except Exception:
             return {"servers": [], "is_static": False, "is_dhcp": True, "is_router_default": True}
 
+    if IS_LINUX:
+        dns_info = {"servers": [], "is_static": False, "is_dhcp": True, "is_router_default": True}
+        try:
+            if not shutil.which("nmcli"):
+                return dns_info
+
+            res = subprocess.run(
+                ["nmcli", "-t", "-f", "ipv4.dns,ipv4.ignore-auto-dns,GENERAL.DEVICES", "connection", "show", adapter_name],
+                capture_output=True,
+                text=True,
+            )
+            static_dns = []
+            is_static = False
+            device_name = None
+
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    if line.startswith("ipv4.dns:"):
+                        val = line.split(":", 1)[1].strip()
+                        if val and val != "--":
+                            for ip in IP_PATTERN.findall(val):
+                                if ip not in static_dns and not ip.startswith("0.") and not ip.startswith("255."):
+                                    static_dns.append(ip)
+                    elif line.startswith("ipv4.ignore-auto-dns:"):
+                        val = line.split(":", 1)[1].strip().lower()
+                        if val in ("yes", "true", "1"):
+                            is_static = True
+                    elif line.startswith("GENERAL.DEVICES:"):
+                        val = line.split(":", 1)[1].strip()
+                        if val and val != "--":
+                            device_name = val
+
+            if static_dns:
+                is_static = True
+
+            dhcp_dns = []
+            gateways = []
+            if device_name:
+                dev_res = subprocess.run(
+                    ["nmcli", "-f", "IP4.GATEWAY,IP4.DNS,DHCP4", "dev", "show", device_name],
+                    capture_output=True,
+                    text=True,
+                )
+                if dev_res.returncode == 0:
+                    for line in dev_res.stdout.splitlines():
+                        if "IP4.GATEWAY:" in line:
+                            for g in IP_PATTERN.findall(line):
+                                if not g.startswith("0.") and not g.startswith("255."):
+                                    gateways.append(g)
+                        elif "IP4.DNS" in line or "domain_name_servers" in line:
+                            for ip in IP_PATTERN.findall(line):
+                                if not ip.startswith("0.") and not ip.startswith("255.") and ip not in dhcp_dns:
+                                    dhcp_dns.append(ip)
+
+            servers = static_dns if (is_static and static_dns) else (dhcp_dns if dhcp_dns else static_dns)
+            is_router_default = (not servers) or (
+                not is_static and len(servers) == 1 and (
+                    servers[0] in gateways
+                    or servers[0].startswith("192.168.")
+                    or servers[0].startswith("10.")
+                    or servers[0].startswith("172.16.")
+                )
+            )
+
+            dns_info["servers"] = servers
+            dns_info["is_static"] = is_static
+            dns_info["is_dhcp"] = not is_static
+            dns_info["is_router_default"] = is_router_default
+        except Exception:
+            pass
+        return dns_info
+
     # Windows fallback
     dns_info = {"servers": [], "is_static": False, "is_dhcp": True, "is_router_default": True}
     try:
@@ -428,6 +752,25 @@ def has_ipv6_enabled(adapter_name: str) -> bool:
         except Exception:
             return True
 
+    if IS_LINUX:
+        try:
+            if not shutil.which("nmcli"):
+                return False
+            res = subprocess.run(
+                ["nmcli", "-t", "-f", "ipv6.method", "connection", "show", adapter_name],
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode == 0:
+                out = res.stdout.strip().lower()
+                val = out.split(":", 1)[-1].strip() if ":" in out else out
+                if val in ("disabled", "ignore"):
+                    return False
+                return True
+            return True
+        except Exception:
+            return False
+
     try:
         res = subprocess.run(
             ["netsh", "interface", "ipv6", "show", "interface", f"name={adapter_name}"],
@@ -450,7 +793,7 @@ def set_dns(
     """
     Configures static IPv4 and optional dual-stack IPv6 DNS servers for an adapter,
     then automatically flushes the DNS cache.
-    Works seamlessly on both Windows and macOS.
+    Works seamlessly on Windows, macOS, and Linux.
     """
     if IS_MACOS:
         try:
@@ -467,6 +810,25 @@ def set_dns(
                     cmd_v6.append(ipv6_2.strip())
                 subprocess.run(cmd_v6, capture_output=True, text=True)
 
+            flush_dns_cache()
+            return True, f"Successfully set DNS to {dns1}" + (f", {dns2}" if dns2 else "")
+        except Exception as e:
+            return False, str(e)
+
+    if IS_LINUX:
+        try:
+            if not shutil.which("nmcli"):
+                return False, "NetworkManager (nmcli) is required on Linux."
+
+            dns_str = f"{dns1.strip()} {dns2.strip()}" if (dns2 and dns2.strip()) else dns1.strip()
+            res = _run_nmcli(["con", "mod", adapter_name, "ipv4.dns", dns_str, "ipv4.ignore-auto-dns", "yes"])
+            if res.returncode != 0:
+                return False, f"Failed to set Linux DNS: {res.stderr or res.stdout}"
+
+            if ipv6_1 and ipv6_1.strip() and has_ipv6_enabled(adapter_name):
+                set_dns_v6(adapter_name, ipv6_1, ipv6_2)
+
+            _run_nmcli(["con", "up", adapter_name], timeout=5)
             flush_dns_cache()
             return True, f"Successfully set DNS to {dns1}" + (f", {dns2}" if dns2 else "")
         except Exception as e:
@@ -538,6 +900,21 @@ def set_dns_v6(adapter_name: str, ipv6_1: str, ipv6_2: Optional[str] = None) -> 
         except Exception as e:
             return False, str(e)
 
+    if IS_LINUX:
+        try:
+            if not shutil.which("nmcli"):
+                return False, "NetworkManager (nmcli) is required on Linux."
+
+            v6_str = f"{ipv6_1.strip()} {ipv6_2.strip()}" if (ipv6_2 and ipv6_2.strip()) else ipv6_1.strip()
+            res = _run_nmcli(["con", "mod", adapter_name, "ipv6.dns", v6_str, "ipv6.ignore-auto-dns", "yes"])
+            if res.returncode != 0:
+                return False, res.stderr or res.stdout
+
+            _run_nmcli(["con", "up", adapter_name], timeout=5)
+            return True, "IPv6 DNS configured successfully."
+        except Exception as e:
+            return False, str(e)
+
     try:
         cmd_v6_primary = [
             "netsh",
@@ -587,12 +964,28 @@ def clear_dns(adapter_name: str) -> Tuple[bool, str]:
     """
     Resets both IPv4 and IPv6 DNS configurations on the adapter back to automatic (DHCP),
     then flushes the DNS cache.
-    Works on Windows and macOS.
+    Works on Windows, macOS, and Linux.
     """
     if IS_MACOS:
         try:
             subprocess.run(["networksetup", "-setdnsservers", adapter_name, "empty"], capture_output=True, text=True)
             subprocess.run(["networksetup", "-setv6dnsservers", adapter_name, "empty"], capture_output=True, text=True)
+            flush_dns_cache()
+            return True, f"Successfully reset DNS for '{adapter_name}' to Automatic (DHCP)."
+        except Exception as e:
+            return False, str(e)
+
+    if IS_LINUX:
+        try:
+            if not shutil.which("nmcli"):
+                return False, "NetworkManager (nmcli) is required on Linux."
+
+            res = _run_nmcli(["con", "mod", adapter_name, "ipv4.dns", "", "ipv4.ignore-auto-dns", "no"])
+            if res.returncode != 0:
+                return False, f"Failed to reset DNS: {res.stderr or res.stdout}"
+
+            clear_dns_v6(adapter_name)
+            _run_nmcli(["con", "up", adapter_name], timeout=5)
             flush_dns_cache()
             return True, f"Successfully reset DNS for '{adapter_name}' to Automatic (DHCP)."
         except Exception as e:
@@ -633,6 +1026,18 @@ def clear_dns_v6(adapter_name: str) -> Tuple[bool, str]:
         except Exception as e:
             return False, str(e)
 
+    if IS_LINUX:
+        try:
+            if not shutil.which("nmcli"):
+                return False, "NetworkManager (nmcli) is required on Linux."
+
+            res = _run_nmcli(["con", "mod", adapter_name, "ipv6.dns", "", "ipv6.ignore-auto-dns", "no"])
+            if res.returncode != 0:
+                return False, res.stderr or res.stdout
+            return True, "IPv6 DNS reset to DHCP."
+        except Exception as e:
+            return False, str(e)
+
     try:
         cmd = [
             "netsh",
@@ -659,7 +1064,7 @@ def flush_dns_cache() -> Tuple[bool, str]:
     Flushes local DNS resolver caches:
     - Windows: native Win32 C API (DnsFlushResolverCache) in 0.1ms (fallback to ipconfig /flushdns).
     - macOS: dscacheutil -flushcache and killall -HUP mDNSResponder.
-    - Linux: resolvectl flush-caches / systemd-resolve.
+    - Linux: resolvectl flush-caches / systemd-resolve --flush-caches.
     """
     if IS_WINDOWS:
         try:
@@ -692,9 +1097,14 @@ def flush_dns_cache() -> Tuple[bool, str]:
 
     elif IS_LINUX:
         try:
-            subprocess.run(["resolvectl", "flush-caches"], capture_output=True, check=False)
-            return True, "Linux DNS resolver cache flushed successfully."
-        except Exception:
+            if shutil.which("resolvectl"):
+                subprocess.run(["resolvectl", "flush-caches"], capture_output=True, check=False)
+                return True, "Linux DNS resolver cache flushed successfully."
+            elif shutil.which("systemd-resolve"):
+                subprocess.run(["systemd-resolve", "--flush-caches"], capture_output=True, check=False)
+                return True, "Linux DNS resolver cache flushed successfully."
             return True, "DNS flush requested."
+        except Exception as e:
+            return False, str(e)
 
     return True, "DNS cache flush completed."

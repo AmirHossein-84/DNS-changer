@@ -28,17 +28,21 @@ def run_app():
     # 2. Initialize console window geometry (120 cols x 34 lines) and font size
     display.init_console_window(target_cols=120, target_lines=34)
 
-    # 3. Attempt automatic elevation if not running as Administrator on Windows
-    is_elevated = network.is_admin()
-    if not is_elevated:
-        elevated = network.elevate_privileges()
-        if elevated:
-            return
+    # 3. Attempt automatic elevation if not running as Administrator (Windows / macOS)
+    if not network.IS_LINUX:
+        is_elevated = network.is_admin()
+        if not is_elevated:
+            elevated = network.elevate_privileges()
+            if elevated:
+                return
 
     # 4. High-speed single-pass adapter and config discovery (<50ms)
     adapters, active_adapter, dns_configs = network.get_all_adapters_and_config()
     if not adapters:
-        display.print_error("No network interfaces found on this system.")
+        if network.IS_LINUX and not network.is_networkmanager_available():
+            display.print_error("NetworkManager (nmcli) is required on Linux. Please ensure NetworkManager is installed and running.")
+        else:
+            display.print_error("No network interfaces found on this system.")
         input("Press Enter to exit...")
         sys.exit(1)
 

@@ -100,9 +100,9 @@ def handle_cli(args: Optional[List[str]] = None) -> bool:
     if not has_flags:
         return False
 
-    # Check admin privileges for modifying actions
+    # Check admin privileges for modifying actions (Windows / macOS)
     requires_admin = parsed.set or parsed.auto_best or parsed.clear or parsed.flush
-    if requires_admin and not network.is_admin():
+    if requires_admin and not network.is_admin() and not network.IS_LINUX:
         if not network.elevate_privileges():
             console.print("[bold red]❌ Error: Administrator privileges required to change DNS settings.[/bold red]")
             sys.exit(1)
@@ -115,7 +115,10 @@ def handle_cli(args: Optional[List[str]] = None) -> bool:
         if adapters:
             target_adapter = adapters[0]["name"]
         else:
-            console.print("[bold red]❌ Error: No network adapters detected on this machine.[/bold red]")
+            if network.IS_LINUX and not network.is_networkmanager_available():
+                console.print("[bold red]❌ Error: NetworkManager (nmcli) is required on Linux. Please ensure NetworkManager is installed and running.[/bold red]")
+            else:
+                console.print("[bold red]❌ Error: No network adapters detected on this machine.[/bold red]")
             sys.exit(1)
 
     # 1. Flush Cache
