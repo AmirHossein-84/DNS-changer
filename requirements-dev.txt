@@ -1,0 +1,5 @@
+-r requirements.txt
+pyinstaller>=6.5.0
+pytest>=8.0
+ruff>=0.5
+mypy>=1.10

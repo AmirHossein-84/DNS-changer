@@ -1,12 +1,21 @@
+"""
+DNS Changer Pro - UI Display Components
+Rich terminal rendering, responsive layouts, NO_COLOR/TTY safe,
+dynamic OS banner, latency bars, and security reports.
+"""
+
 import os
 import sys
 from typing import Any, Dict, List, Optional
+
 from rich.align import Align
 from rich.box import ROUNDED, SIMPLE_HEAVY
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
+
+import core
 
 # Configure standard streams for UTF-8 support on Windows
 if sys.platform == "win32":
@@ -21,13 +30,39 @@ if sys.platform == "win32":
         except Exception:
             pass
 
-console = Console(force_terminal=True)
+# Initialize console without forcing terminal, respecting NO_COLOR, redirects, and pipes
+console = Console()
+
+
+def icon(unicode_str: str, ascii_str: str) -> str:
+    """Returns unicode icon if console supports UTF-8, else returns clean ASCII fallback."""
+    enc = getattr(console, "encoding", "") or sys.getdefaultencoding() or ""
+    if "utf" in enc.lower():
+        return unicode_str
+    return ascii_str
 
 
 def init_console_window(target_cols: int = 120, target_lines: int = 34):
     """
-    Initializes terminal window geometry and font size for clean, single-screen rendering.
+    Initializes terminal window geometry on legacy terminals.
+    Skips resizing if running inside modern terminal environments (Windows Terminal, tmux, kitty, etc.).
     """
+    modern_env_vars = (
+        "WT_SESSION",
+        "TERM_PROGRAM",
+        "TMUX",
+        "KITTY_WINDOW_ID",
+        "ALACRITTY_LOG",
+        "HYPRLAND_INSTANCE_SIGNATURE",
+        "KONSOLE_VERSION",
+        "GNOME_TERMINAL_SCREEN",
+    )
+    if any(var in os.environ for var in modern_env_vars):
+        return
+
+    if not sys.stdout.isatty():
+        return
+
     if sys.platform == "win32":
         try:
             os.system(f"mode con: cols={target_cols} lines={target_lines}")
@@ -43,10 +78,7 @@ def init_console_window(target_cols: int = 120, target_lines: int = 34):
 
 
 def adjust_console_font(target_height: int = 18):
-    """
-    Slightly increases the console font size proportionally (height=18pt)
-    while preserving the active font face and aspect ratio.
-    """
+    """Slightly increases legacy Windows console font size for legibility."""
     if sys.platform != "win32":
         return
     try:
@@ -74,27 +106,27 @@ def adjust_console_font(target_height: int = 18):
             font_info.dwFontSize.X = 0
             font_info.dwFontSize.Y = target_height
             ctypes.windll.kernel32.SetCurrentConsoleFontEx(handle, False, ctypes.byref(font_info))
-        else:
-            font_info.FaceName = "Consolas"
-            font_info.dwFontSize.X = 0
-            font_info.dwFontSize.Y = target_height
-            font_info.FontFamily = 54
-            font_info.FontWeight = 400
-            ctypes.windll.kernel32.SetCurrentConsoleFontEx(handle, False, ctypes.byref(font_info))
     except Exception:
         pass
 
 
 def clear_screen():
-    """Clears the console screen cleanly."""
-    os.system("cls" if os.name == "nt" else "clear")
+    """Clears the console screen cleanly via Rich."""
+    console.clear()
 
 
 def print_banner():
-    """Renders the top branding banner in a compact format."""
+    """Renders the top branding banner dynamically showing active OS and version."""
+    if sys.platform == "win32":
+        os_label = "Windows Native"
+    elif sys.platform == "darwin":
+        os_label = "macOS Native"
+    else:
+        os_label = "Linux Native"
+
     banner_text = Text()
-    banner_text.append("⚡ DNS CHANGER PRO ⚡", style="bold cyan")
-    banner_text.append("   Instant 1-Step DNS Switcher • Windows Native", style="dim white")
+    banner_text.append(f"{icon('⚡', '[*]')} DNS CHANGER PRO v{core.__version__} {icon('⚡', '[*]')}", style="bold cyan")
+    banner_text.append(f"   Cross-Platform DNS Switcher & Security Auditor • {os_label}", style="dim white")
 
     panel = Panel(
         Align.center(banner_text),
@@ -107,27 +139,38 @@ def print_banner():
 
 def print_status_card(
     adapter_name: str,
-    current_dns: Dict[str, any],
+    current_dns: Dict[str, Any],
     provider_name: Optional[str] = None,
     is_elevated: bool = True,
-    previous_dns: Optional[Dict[str, any]] = None,
+    previous_dns: Optional[Dict[str, Any]] = None,
+    history_depth: int = 0,
+    active_ip: Optional[str] = None,
 ):
     """
-    Renders a compact, clean live status panel displaying current network, DNS state, and undo info.
+    Renders live system status panel displaying interface, privileges, IPv4/IPv6 DNS, and undo stack.
     """
     table = Table.grid(padding=(0, 3), expand=True)
     table.add_column(justify="left")
     table.add_column(justify="right")
 
-    icon = "📶" if "wi-fi" in adapter_name.lower() or "wireless" in adapter_name.lower() else "🔌"
-    adapter_str = f"{icon} [bold cyan]{adapter_name}[/bold cyan]"
-    admin_str = (
-        "[bold green]🛡️ Administrator[/bold green]"
-        if is_elevated
-        else "[bold red]⚠️ Standard User (Elevation Recommended)[/bold red]"
-    )
-    table.add_row(f"[bold white]Interface:[/bold white] {adapter_str}", f"[bold white]Privileges:[/bold white] {admin_str}")
+    iface_icon = icon("📶", "[W]") if any(w in adapter_name.lower() for w in ("wi-fi", "wireless", "wlan")) else icon("🔌", "[E]")
+    ip_display = f" ({active_ip})" if active_ip else ""
+    adapter_str = f"{iface_icon} [bold cyan]{adapter_name}{ip_display}[/bold cyan]"
 
+    # Normalize privilege display
+    if is_elevated:
+        admin_str = f"{icon('🛡️', '[+]')} [bold green]Root / Administrator[/bold green]"
+    elif sys.platform.startswith("linux"):
+        admin_str = f"{icon('🔑', '[*]')} [bold cyan]User (Polkit Managed)[/bold cyan]"
+    else:
+        admin_str = f"{icon('⚠️', '[!]')} [bold yellow]Standard User[/bold yellow]"
+
+    table.add_row(
+        f"[bold white]Interface:[/bold white] {adapter_str}",
+        f"[bold white]Privileges:[/bold white] {admin_str}",
+    )
+
+    # IPv4 Configured DNS & Profile Name
     servers = current_dns.get("servers", [])
     is_router_default = current_dns.get("is_router_default", False)
 
@@ -136,16 +179,40 @@ def print_status_card(
     else:
         dns_display = "  |  ".join(f"[bold green]{ip}[/bold green]" for ip in servers)
 
-    profile_str = f"✨ [bold magenta]{provider_name}[/bold magenta]" if provider_name else ("[dim]Router Default[/dim]" if is_router_default else "[dim]Custom Profile[/dim]")
-    table.add_row(f"[bold white]Configured DNS:[/bold white] {dns_display}", f"[bold white]Profile:[/bold white] {profile_str}")
+    profile_marker = icon("●", "*")
+    profile_str = (
+        f"{profile_marker} [bold magenta]{provider_name}[/bold magenta]"
+        if provider_name
+        else ("[dim]Router Default[/dim]" if is_router_default else "[dim]Custom Profile[/dim]")
+    )
+    table.add_row(
+        f"[bold white]IPv4 DNS:[/bold white] {dns_display}",
+        f"[bold white]Profile:[/bold white] {profile_str}",
+    )
 
+    # IPv6 DNS row
+    ipv6_servers = current_dns.get("ipv6_servers", [])
+    if ipv6_servers:
+        v6_str = "  |  ".join(f"[dim green]{ip}[/dim green]" for ip in ipv6_servers[:2])
+    else:
+        v6_str = "[dim]Disabled / Clear[/dim]"
+    table.add_row(
+        f"[bold white]IPv6 DNS:[/bold white] {v6_str}",
+        "[dim]Dual-Stack Ready[/dim]",
+    )
+
+    # Undo stack status row
     if previous_dns and previous_dns.get("servers"):
         prev_str = ", ".join(previous_dns["servers"])
-        table.add_row(f"[bold yellow]Previous DNS:[/bold yellow] [dim cyan]{prev_str}[/dim cyan]", "[dim yellow](Press [U] to revert)[/dim yellow]")
+        depth_info = f"{history_depth} in history • " if history_depth > 1 else ""
+        table.add_row(
+            f"[bold yellow]Previous DNS:[/bold yellow] [dim cyan]{prev_str}[/dim cyan]",
+            f"[dim yellow]({depth_info}[U] Undo)[/dim yellow]",
+        )
 
     panel = Panel(
         table,
-        title="[bold yellow]📡 Live System Status[/bold yellow]",
+        title=f"[bold yellow]{icon('📡', '[*]')} Live System Status[/bold yellow]",
         box=ROUNDED,
         border_style="blue",
         padding=(0, 1),
@@ -153,86 +220,134 @@ def print_status_card(
     console.print(panel)
 
 
-def print_quick_dns_grid(providers: List[Dict[str, str]], favorites: Optional[List[str]] = None):
+def print_quick_dns_grid(
+    providers: List[Dict[str, Any]],
+    favorites: Optional[List[str]] = None,
+    active_provider_name: Optional[str] = None,
+    filter_label: Optional[str] = None,
+):
     """
-    Renders all DNS servers in a clean, strictly single-line 6-column grid with zero wrapping.
+    Renders DNS servers in a responsive grid.
+    If terminal width >= 105: 2 columns (6 subcolumns).
+    If terminal width < 105: crisp 1-column layout.
+    Highlights active provider and displays pinned favorites at top.
     """
     if favorites is None:
         favorites = []
 
+    width = console.size.width
+    use_two_columns = width >= 105
+
+    title_text = f"Available DNS Providers ({len(providers)})"
+    if filter_label:
+        title_text += f" • Filter: {filter_label} [G to change]"
+
     table = Table(
+        title=title_text,
         box=ROUNDED,
         border_style="bright_blue",
         header_style="bold yellow",
         expand=True,
     )
 
-    table.add_column("#", justify="right", style="bold cyan", no_wrap=True)
-    table.add_column("Provider Name", style="bold white", no_wrap=True, ratio=3)
-    table.add_column("Primary IP", style="green", no_wrap=True, ratio=2)
-    table.add_column("#", justify="right", style="bold cyan", no_wrap=True)
-    table.add_column("Provider Name", style="bold white", no_wrap=True, ratio=3)
-    table.add_column("Primary IP", style="green", no_wrap=True, ratio=2)
+    star_icon = icon("⭐", "*")
+    active_icon = icon("●", ">")
 
-    half = (len(providers) + 1) // 2
-    for i in range(half):
-        p1 = providers[i]
-        idx1 = i + 1
-        star1 = "⭐ " if p1["name"] in favorites else ""
-        name1 = f"{star1}{p1['name']}"
+    if use_two_columns:
+        table.add_column("#", justify="right", style="bold cyan", no_wrap=True)
+        table.add_column("Provider Name", style="bold white", no_wrap=True, ratio=3)
+        table.add_column("Primary IP", style="green", no_wrap=True, ratio=2)
+        table.add_column("#", justify="right", style="bold cyan", no_wrap=True)
+        table.add_column("Provider Name", style="bold white", no_wrap=True, ratio=3)
+        table.add_column("Primary IP", style="green", no_wrap=True, ratio=2)
 
-        idx2_num = i + half
-        if idx2_num < len(providers):
-            p2 = providers[idx2_num]
-            idx2 = idx2_num + 1
-            star2 = "⭐ " if p2["name"] in favorites else ""
-            name2 = f"{star2}{p2['name']}"
+        half = (len(providers) + 1) // 2
+        for i in range(half):
+            p1 = providers[i]
+            idx1 = i + 1
+            is_fav1 = p1["name"] in favorites
+            is_act1 = active_provider_name and p1["name"].lower() == active_provider_name.lower()
 
-            table.add_row(
-                f"{idx1}.",
-                name1,
-                p1["dns1"],
-                f"{idx2}.",
-                name2,
-                p2["dns1"],
-            )
-        else:
-            table.add_row(
-                f"{idx1}.",
-                name1,
-                p1["dns1"],
-                "",
-                "",
-                "",
-            )
+            star1 = f"{star_icon} " if is_fav1 else ""
+            act1 = f"[bold green]{active_icon} [/bold green]" if is_act1 else ""
+            name1_style = "bold green" if is_act1 else ("bold white" if is_fav1 else "white")
+            name1 = f"{act1}{star1}[{name1_style}]{p1['name']}[/{name1_style}]"
+
+            idx2_num = i + half
+            if idx2_num < len(providers):
+                p2 = providers[idx2_num]
+                idx2 = idx2_num + 1
+                is_fav2 = p2["name"] in favorites
+                is_act2 = active_provider_name and p2["name"].lower() == active_provider_name.lower()
+
+                star2 = f"{star_icon} " if is_fav2 else ""
+                act2 = f"[bold green]{active_icon} [/bold green]" if is_act2 else ""
+                name2_style = "bold green" if is_act2 else ("bold white" if is_fav2 else "white")
+                name2 = f"{act2}{star2}[{name2_style}]{p2['name']}[/{name2_style}]"
+
+                table.add_row(
+                    f"{idx1}.", name1, p1["dns1"],
+                    f"{idx2}.", name2, p2["dns1"],
+                )
+            else:
+                table.add_row(f"{idx1}.", name1, p1["dns1"], "", "", "")
+    else:
+        # Compact 1-column layout for narrower terminals
+        table.add_column("#", justify="right", style="bold cyan", width=4)
+        table.add_column("Provider Name", style="bold white", no_wrap=True, ratio=3)
+        table.add_column("Primary IP", style="green", no_wrap=True, ratio=2)
+        table.add_column("Category / Badge", style="dim cyan", no_wrap=True, ratio=2)
+
+        for i, p in enumerate(providers, 1):
+            is_fav = p["name"] in favorites
+            is_act = active_provider_name and p["name"].lower() == active_provider_name.lower()
+            star = f"{star_icon} " if is_fav else ""
+            act = f"[bold green]{active_icon} [/bold green]" if is_act else ""
+            name_style = "bold green" if is_act else ("bold white" if is_fav else "white")
+            name_str = f"{act}{star}[{name_style}]{p['name']}[/{name_style}]"
+            badge_str = p.get("badge") or p.get("category", "")
+            table.add_row(f"{i}.", name_str, p["dns1"], badge_str)
 
     console.print(table)
 
-    # Clean, balanced hotkey footer
-    hotkey_text = Text()
-    hotkey_text.append("0. Reset DHCP", style="bold green")
-    hotkey_text.append("  •  ", style="dim white")
-    hotkey_text.append("[U] Undo", style="bold yellow")
-    hotkey_text.append("  •  ", style="dim white")
-    hotkey_text.append("[P] Fav Pin", style="bold yellow")
-    hotkey_text.append("  •  ", style="dim white")
-    hotkey_text.append("[C] Current DNS", style="bold green")
-    hotkey_text.append("  •  ", style="dim white")
-    hotkey_text.append("[L] Leak Test", style="bold magenta")
-    hotkey_text.append("  •  ", style="dim white")
-    hotkey_text.append("[B] Benchmark", style="bold cyan")
-    hotkey_text.append("  •  ", style="dim white")
-    hotkey_text.append("[M] Custom", style="bold cyan")
-    hotkey_text.append("  •  ", style="dim white")
-    hotkey_text.append("[S] Adapter", style="bold cyan")
-    hotkey_text.append("  •  ", style="dim white")
-    hotkey_text.append("[F] Flush", style="bold cyan")
-    hotkey_text.append("  •  ", style="dim white")
-    hotkey_text.append("[Q] Exit", style="bold red")
+    # Clean 2-line grouped hotkey bar
+    hotkey_table = Table.grid(expand=True, padding=(0, 2))
+    hotkey_table.add_column(justify="center")
+
+    line1 = Text()
+    line1.append("0. Reset DHCP", style="bold green")
+    line1.append("  •  ", style="dim white")
+    line1.append("1-N / Name / IP: Apply", style="bold cyan")
+    line1.append("  •  ", style="dim white")
+    line1.append("[U] Undo", style="bold yellow")
+    line1.append("  •  ", style="dim white")
+    line1.append("[B] Benchmark", style="bold cyan")
+    line1.append("  •  ", style="dim white")
+    line1.append("[L] Leak Test", style="bold magenta")
+    line1.append("  •  ", style="dim white")
+    line1.append("[W] Watch", style="bold cyan")
+
+    line2 = Text()
+    line2.append("[P] Fav Pin", style="bold yellow")
+    line2.append("  •  ", style="dim white")
+    line2.append("[G] Filter", style="bold green")
+    line2.append("  •  ", style="dim white")
+    line2.append("[M] Custom Profiles", style="bold cyan")
+    line2.append("  •  ", style="dim white")
+    line2.append("[S] Adapter", style="bold cyan")
+    line2.append("  •  ", style="dim white")
+    line2.append("[F] Flush", style="bold cyan")
+    line2.append("  •  ", style="dim white")
+    line2.append("[O] Settings", style="bold yellow")
+    line2.append("  •  ", style="dim white")
+    line2.append("[Q] Exit", style="bold red")
+
+    hotkey_table.add_row(line1)
+    hotkey_table.add_row(line2)
 
     console.print(
         Panel(
-            Align.center(hotkey_text),
+            hotkey_table,
             box=SIMPLE_HEAVY,
             border_style="yellow",
             padding=(0, 1),
@@ -240,26 +355,31 @@ def print_quick_dns_grid(providers: List[Dict[str, str]], favorites: Optional[Li
     )
 
 
-def print_current_dns_inspector(adapter_name: str, current_dns: Dict[str, any], match_info: Optional[Dict[str, any]]):
-    """
-    Renders a dedicated details card for current active DNS configuration and preset match.
-    """
+def print_current_dns_inspector(
+    adapter_name: str,
+    current_dns: Dict[str, Any],
+    match_info: Optional[Dict[str, Any]],
+):
+    """Renders details card for current active DNS and preset match."""
     table = Table.grid(padding=(0, 2))
     table.add_column(style="bold white", justify="right")
     table.add_column()
 
-    icon = "📶" if "wi-fi" in adapter_name.lower() or "wireless" in adapter_name.lower() else "🔌"
-    table.add_row("Network Adapter:", f"{icon} [bold cyan]{adapter_name}[/bold cyan]")
+    iface_icon = icon("📶", "[W]") if "wi-fi" in adapter_name.lower() or "wireless" in adapter_name.lower() else icon("🔌", "[E]")
+    table.add_row("Network Adapter:", f"{iface_icon} [bold cyan]{adapter_name}[/bold cyan]")
 
     servers = current_dns.get("servers", [])
+    ipv6_servers = current_dns.get("ipv6_servers", [])
     is_router_default = current_dns.get("is_router_default", False)
     is_static = current_dns.get("is_static", False)
 
     if match_info:
         dns_str = "  |  ".join(f"[bold green]{ip}[/bold green]" for ip in servers)
         table.add_row("DNS Configuration:", "[bold green]Active DNS Profile[/bold green]")
-        table.add_row("Server IP(s):", dns_str)
-        table.add_row("Provider Name:", f"✨ [bold magenta]{match_info['name']}[/bold magenta]")
+        table.add_row("IPv4 Server(s):", dns_str)
+        if ipv6_servers:
+            table.add_row("IPv6 Server(s):", "  |  ".join(f"[dim green]{ip}[/dim green]" for ip in ipv6_servers))
+        table.add_row("Provider Name:", f"{icon('✨', '[*]')} [bold magenta]{match_info['name']}[/bold magenta]")
         table.add_row("Preset Number:", f"[bold yellow]Preset #{match_info['index']}[/bold yellow]")
         table.add_row("Category:", f"[cyan]{match_info.get('category', 'General')}[/cyan]")
         if match_info.get("badge"):
@@ -268,20 +388,22 @@ def print_current_dns_inspector(adapter_name: str, current_dns: Dict[str, any], 
             table.add_row("Description:", f"[dim white]{match_info['desc']}[/dim white]")
     elif not servers or is_router_default:
         table.add_row("DNS Configuration:", "[italic yellow]Automatic (DHCP / Router Default)[/italic yellow]")
-        table.add_row("Server IP(s):", "[dim]Assigned automatically by local router/gateway[/dim]")
+        table.add_row("IPv4 Server(s):", "[dim]Assigned automatically by local router/gateway[/dim]")
         table.add_row("Matching Preset:", "[dim]None (Default DHCP)[/dim]")
     else:
         dns_str = "  |  ".join(f"[bold green]{ip}[/bold green]" for ip in servers)
         config_type = "Static IPv4 DNS" if is_static else "DHCP Assigned DNS"
         table.add_row("DNS Configuration:", f"[bold green]{config_type}[/bold green]")
-        table.add_row("Server IP(s):", dns_str)
+        table.add_row("IPv4 Server(s):", dns_str)
+        if ipv6_servers:
+            table.add_row("IPv6 Server(s):", "  |  ".join(f"[dim green]{ip}[/dim green]" for ip in ipv6_servers))
         table.add_row("Matching Preset:", "[dim yellow]Custom / Unrecognized Provider[/dim yellow]")
 
     console.print()
     console.print(
         Panel(
             table,
-            title="[bold yellow]🔍 Active DNS Configuration Inspector[/bold yellow]",
+            title=f"[bold yellow]{icon('🔍', '[*]')} Active DNS Configuration Inspector[/bold yellow]",
             box=ROUNDED,
             border_style="cyan",
             padding=(1, 2),
@@ -290,12 +412,31 @@ def print_current_dns_inspector(adapter_name: str, current_dns: Dict[str, any], 
     console.print()
 
 
-def print_benchmark_table(results: List[Dict[str, any]]):
+def _format_latency_bar(latency: Optional[float], max_lat: float = 200.0, bar_width: int = 10) -> str:
+    """Renders a color-coded visual latency bar (████░░░░░░)."""
+    if latency is None:
+        return "[dim red]" + "░" * bar_width + "[/dim red]"
+
+    ratio = min(1.0, max(0.05, latency / max_lat))
+    filled = int(round(ratio * bar_width))
+    empty = bar_width - filled
+
+    if latency < 45.0:
+        bar_color = "green"
+    elif latency < 100.0:
+        bar_color = "yellow"
+    else:
+        bar_color = "red"
+
+    return f"[{bar_color}]{'█' * filled}[/{bar_color}][dim]{'░' * empty}[/dim]"
+
+
+def print_benchmark_table(results: List[Dict[str, Any]]):
     """
-    Displays DNS benchmark results in a formatted Rich Table with colorized latency badges.
+    Displays DNS benchmark results with latency bars, packet loss percentage, and fastest highlight.
     """
     table = Table(
-        title="🚀 DNS Query Benchmark Results (Fastest to Slowest)",
+        title=f"{icon('🚀', '[*]')} DNS Query Benchmark Results (Fastest to Slowest)",
         box=ROUNDED,
         border_style="cyan",
         header_style="bold magenta",
@@ -303,38 +444,41 @@ def print_benchmark_table(results: List[Dict[str, any]]):
     )
 
     table.add_column("#", justify="center", style="dim", width=4)
-    table.add_column("Status", justify="center", width=10)
+    table.add_column("Status", justify="center", width=12)
     table.add_column("Provider Name", style="bold white", no_wrap=True)
     table.add_column("Category", style="cyan", no_wrap=True)
-    table.add_column("Primary DNS", style="green", no_wrap=True)
-    table.add_column("Secondary DNS", style="dim green", no_wrap=True)
-    table.add_column("Latency", justify="right", width=12)
+    table.add_column("Latency Bar", justify="center", width=12)
+    table.add_column("Loss", justify="right", width=6)
+    table.add_column("Latency", justify="right", width=10)
 
     for i, res in enumerate(results, 1):
-        status = res["status"]
-        latency = res["best_latency"]
+        status = res.get("status", "timeout")
+        latency = res.get("latency")
+        loss = res.get("packet_loss_pct", 100.0)
+        loss_str = f"{int(loss)}%"
 
-        if status == "ok" and latency is not None:
+        if i == 1 and status == "ok":
+            badge = f"[bold green]{icon('👑', '#1')} FASTEST[/bold green]"
+        elif status == "ok" and latency is not None:
             if latency < 45:
-                lat_str = f"[bold green]{latency} ms[/bold green]"
-                badge = "⚡ FAST"
+                badge = f"[bold green]{icon('⚡', '[F]')} FAST[/bold green]"
             elif latency < 100:
-                lat_str = f"[bold yellow]{latency} ms[/bold yellow]"
-                badge = "✔ OK"
+                badge = f"[bold yellow]{icon('✔', '[OK]')} OK[/bold yellow]"
             else:
-                lat_str = f"[bold red]{latency} ms[/bold red]"
-                badge = "⚠ SLOW"
+                badge = f"[bold red]{icon('⚠', '[S]')} SLOW[/bold red]"
         else:
-            lat_str = "[dim red]Timed out[/dim red]"
-            badge = "✖ FAIL"
+            badge = f"[dim red]{icon('✖', '[X]')} FAIL[/dim red]"
+
+        lat_str = f"{latency:.1f} ms" if latency is not None else "[dim red]Timed out[/dim red]"
+        bar_str = _format_latency_bar(latency)
 
         table.add_row(
             str(i),
             badge,
             res["name"],
-            res["category"],
-            res["dns1"],
-            res["dns2"] or "-",
+            res.get("category", "General"),
+            bar_str,
+            loss_str,
             lat_str,
         )
 
@@ -346,16 +490,23 @@ def print_benchmark_table(results: List[Dict[str, any]]):
 def print_leak_test_report(report: Dict[str, Any]):
     """
     Displays the DNS leak, hijack, and tampering audit security report.
+    Handles all 5 states: SECURE, WARNING, LEAK_RISK, UNREACHABLE, COMPROMISED.
     """
     score = report.get("security_score", "SECURE")
     if score == "SECURE":
-        badge = "[bold green]🛡️ SECURE (Clean & Untampered)[/bold green]"
+        badge = f"{icon('🛡️', '[OK]')} [bold green]SECURE (Clean & Untampered)[/bold green]"
         border_color = "green"
     elif score == "WARNING":
-        badge = "[bold yellow]⚠️ WARNING (NXDOMAIN Hijacking Detected)[/bold yellow]"
+        badge = f"{icon('⚠️', '[!]')} [bold yellow]WARNING (NXDOMAIN Hijacking Detected)[/bold yellow]"
         border_color = "yellow"
-    else:
-        badge = "[bold red]🔴 COMPROMISED (DNS Interception / Tampering Detected)[/bold red]"
+    elif score == "LEAK_RISK":
+        badge = f"{icon('⚠️', '[!]')} [bold yellow]LEAK RISK (Resolver Mismatch / IPv6 Risk)[/bold yellow]"
+        border_color = "yellow"
+    elif score == "UNREACHABLE":
+        badge = f"{icon('⚠️', '[?]')} [bold yellow]UNREACHABLE (DNS Server Did Not Respond)[/bold yellow]"
+        border_color = "yellow"
+    else:  # COMPROMISED
+        badge = f"{icon('🔴', '[!]')} [bold red]COMPROMISED (DNS Interception / Tampering Detected)[/bold red]"
         border_color = "red"
 
     table = Table.grid(padding=(0, 2))
@@ -364,29 +515,44 @@ def print_leak_test_report(report: Dict[str, Any]):
 
     table.add_row("Target Adapter:", f"[bold cyan]{report['adapter']}[/bold cyan]")
     servers_str = ", ".join(report.get("configured_dns", [])) or "None / DHCP"
-    table.add_row("Configured DNS:", f"[bold green]{servers_str}[/bold green]")
+    table.add_row("Configured IPv4 DNS:", f"[bold green]{servers_str}[/bold green]")
+    v6_servers = report.get("ipv6_dns", [])
+    if v6_servers:
+        table.add_row("Configured IPv6 DNS:", f"[dim green]{', '.join(v6_servers)}[/dim green]")
     table.add_row("Security Posture:", badge)
 
-    resp_str = "[bold green]✔ Yes[/bold green]" if report["resolver_responsive"] else "[bold red]✖ No Response[/bold red]"
-    table.add_row("Resolver Responsive:", resp_str)
+    resp_str = f"[bold green]{icon('✔', '[OK]')} Responsive[/bold green]" if report.get("resolver_responsive") else f"[bold red]{icon('✖', '[X]')} No Response[/bold red]"
+    table.add_row("Resolver Health:", resp_str)
 
-    nx_str = (
-        f"[bold red]✖ Hijacked! (Injected: {', '.join(report['nxdomain_details'] or [])})[/bold red]"
-        if report["nxdomain_hijacked"]
-        else "[bold green]✔ Clean (Standard NXDOMAIN behavior)[/bold green]"
-    )
+    # Egress Resolver Identification
+    cfg_egress = report.get("configured_resolver_egress") or "Unresolved"
+    sys_egress = report.get("system_resolver_egress") or "Unresolved"
+    table.add_row("Configured Resolver Egress:", f"[cyan]{cfg_egress}[/cyan]")
+    table.add_row("OS System Resolver Egress:", f"[cyan]{sys_egress}[/cyan]")
+
+    # NXDOMAIN status
+    nx_status = report.get("nxdomain_status", "clean")
+    if nx_status == "hijacked":
+        nx_str = f"[bold red]{icon('✖', '[X]')} Hijacked! Injected: {', '.join(report.get('nxdomain_details') or [])}[/bold red]"
+    elif nx_status == "unreachable":
+        nx_str = f"[dim yellow]{icon('⚠️', '[?]')} Unreachable / Timed Out[/dim yellow]"
+    else:
+        nx_str = f"[bold green]{icon('✔', '[OK]')} Clean (Standard NXDOMAIN behavior)[/bold green]"
     table.add_row("NXDOMAIN Hijacking:", nx_str)
 
-    tamper_str = (
-        "[bold red]✖ Tampered! (Known queries rewritten)[/bold red]"
-        if report["tampering_detected"]
-        else "[bold green]✔ Clean (Authentic query results)[/bold green]"
-    )
-    table.add_row("Domain Tampering:", tamper_str)
+    # Domain tampering status
+    tamper_status = report.get("tampering_status", "clean")
+    if tamper_status == "tampered":
+        tamper_str = f"[bold red]{icon('✖', '[X]')} Tampered! Known query results rewritten[/bold red]"
+    elif tamper_status == "unreachable":
+        tamper_str = f"[dim yellow]{icon('⚠️', '[?]')} Unreachable / Timed Out[/dim yellow]"
+    else:
+        tamper_str = f"[bold green]{icon('✔', '[OK]')} Clean (Authentic query signatures)[/bold green]"
+    table.add_row("Query Tampering:", tamper_str)
 
     if report.get("warnings"):
         table.add_row("", "")
-        table.add_row("[bold yellow]Details & Notes:[/bold yellow]", "")
+        table.add_row("[bold yellow]Security Warnings:[/bold yellow]", "")
         for w in report["warnings"]:
             table.add_row("•", f"[dim yellow]{w}[/dim yellow]")
 
@@ -394,7 +560,7 @@ def print_leak_test_report(report: Dict[str, Any]):
     console.print(
         Panel(
             table,
-            title="[bold cyan]🕵️ DNS Leak & Security Audit Report[/bold cyan]",
+            title=f"[bold cyan]{icon('🕵️', '[*]')} DNS Leak & Security Audit Report[/bold cyan]",
             box=ROUNDED,
             border_style=border_color,
             padding=(1, 2),
@@ -405,19 +571,19 @@ def print_leak_test_report(report: Dict[str, Any]):
 
 def print_success(message: str):
     """Prints a styled success alert."""
-    console.print(f"\n[bold green]✔ SUCCESS:[/bold green] {message}\n")
+    console.print(f"\n[bold green]{icon('✔', '[OK]')} SUCCESS:[/bold green] {message}\n")
 
 
 def print_error(message: str):
     """Prints a styled error alert."""
-    console.print(f"\n[bold red]✖ ERROR:[/bold red] {message}\n")
+    console.print(f"\n[bold red]{icon('✖', '[ERR]')} ERROR:[/bold red] {message}\n")
 
 
 def print_warning(message: str):
     """Prints a styled warning alert."""
-    console.print(f"\n[bold yellow]⚠ WARNING:[/bold yellow] {message}\n")
+    console.print(f"\n[bold yellow]{icon('⚠', '[!]')} WARNING:[/bold yellow] {message}\n")
 
 
 def print_info(message: str):
     """Prints a styled info alert."""
-    console.print(f"\n[bold cyan]ℹ INFO:[/bold cyan] {message}\n")
+    console.print(f"\n[bold cyan]{icon('ℹ', '[i]')} INFO:[/bold cyan] {message}\n")

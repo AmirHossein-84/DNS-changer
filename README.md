@@ -3,11 +3,11 @@
 <div align="center">
 
 [![Python Version](https://img.shields.io/badge/Python-3.9%2B-blue.svg?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6.svg?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/undeadmoon84/DNS-changer)
-[![Build & Release](https://img.shields.io/badge/Release-Automated%20CI%2FCD-success.svg?style=for-the-badge&logo=githubactions&logoColor=white)](https://github.com/undeadmoon84/DNS-changer/releases)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6.svg?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/AmirHossein-84/DNS-changer)
+[![Build & Release](https://img.shields.io/badge/Release-Automated%20CI%2FCD-success.svg?style=for-the-badge&logo=githubactions&logoColor=white)](https://github.com/AmirHossein-84/DNS-changer/releases)
 [![License](https://img.shields.io/badge/License-MIT-green.svg?style=for-the-badge)](LICENSE)
 [![Interface](https://img.shields.io/badge/UI-Rich%20TUI-cyan.svg?style=for-the-badge&logo=gnubash&logoColor=white)](https://github.com/Textualize/rich)
-[![Speed](https://img.shields.io/badge/Startup-0.19s%20(Instant)-success.svg?style=for-the-badge)](https://github.com/undeadmoon84/DNS-changer)
+[![Speed](https://img.shields.io/badge/Startup-0.19s%20(Instant)-success.svg?style=for-the-badge)](https://github.com/AmirHossein-84/DNS-changer)
 
 **A high-speed, modern, cross-platform terminal-based DNS switcher, security auditor, speed benchmark suite, and profile manager for Windows, macOS & Linux.**  
 *Switch DNS in 1 step, benchmark UDP resolution in <0.6s, audit DNS leaks & tampering, pin favorites, and automate via CLI flags.*
@@ -109,7 +109,42 @@ DNS-Changer.exe --benchmark
 DNS-Changer.exe --flush
 
 # Target a specific network interface
-DNS-Changer.exe --set 1 --adapter "Ethernet"
+dns-changer --set 1 --adapter "Ethernet"
+
+# Restore previously saved DNS configuration (multi-step undo)
+dns-changer --undo
+
+# Dry-run: inspect exact OS commands without modifying system
+dns-changer --set cloudflare --dry-run
+
+# Output clean machine-readable JSON (ideal for scripting and agent integration)
+dns-changer --status --json
+dns-changer --current --json
+dns-changer --list --json
+dns-changer --benchmark --json
+
+# Apply with Dead-Man's Switch safe auto-rollback verification
+dns-changer --set 1 --safe
+
+# Enable native encrypted DNS (DoH on Windows 11 / DoT on Linux)
+dns-changer --set cloudflare --doh
+
+# Batch apply to all connected physical network adapters
+dns-changer --set 1 --all-adapters --exclude-vpn
+
+# Run live DNS health monitoring & auto-failover
+dns-changer --watch --interval 30 --failover
+
+# Filter presets by category or tag
+dns-changer --list --category gaming
+dns-changer --auto-best --tag anti-sanction
+
+# Export or import custom DNS profiles JSON
+dns-changer --export profiles.json
+dns-changer --import profiles.json
+
+# Generate shell autocompletion script (bash, zsh, powershell)
+dns-changer --completions bash
 ```
 
 ---
@@ -119,7 +154,7 @@ DNS-Changer.exe --set 1 --adapter "Ethernet"
 ### 📥 Option A: Standalone Executable (Recommended — No Python Needed)
 
 #### 🪟 Windows
-1. Download **`DNS-Changer-Windows.exe`** from the **[Latest GitHub Releases](https://github.com/undeadmoon84/DNS-changer/releases)**.
+1. Download **`DNS-Changer-Windows.exe`** from the **[Latest GitHub Releases](https://github.com/AmirHossein-84/DNS-changer/releases)**.
 2. Double-click **`DNS-Changer-Windows.exe`** to run!
 
 #### 🍎 macOS (MacBook / iMac / Mac Studio)
@@ -164,7 +199,7 @@ This outputs `dist/DNS-Changer` and a double-clickable `dist/DNS-Changer.command
 
 #### 2. Clone the Repository
 ```bash
-git clone https://github.com/undeadmoon84/DNS-changer.git
+git clone https://github.com/AmirHossein-84/DNS-changer.git
 cd DNS-changer
 ```
 
@@ -263,28 +298,46 @@ Press **`B`** (or run `DNS-Changer.exe --benchmark`) to run a live speed benchma
 
 ## 📁 Architecture & File Structure
 
-```
+```text
 DNS-changer/
+├── .github/workflows/
+│   ├── ci.yml                 # Lint + Test matrix (Windows, Linux, macOS)
+│   └── release.yml            # Multi-OS PyInstaller build pipeline with SHA256SUMS
 ├── assets/
-│   └── DNS-Changer.ico  # Application icon
+│   ├── DNS-Changer.ico
+│   ├── DNS-Changer.icns
+│   └── DNS-Changer.png
 ├── core/
-│   ├── __init__.py
-│   ├── cli.py           # Headless CLI argument parser & automated execution engine
-│   ├── leak_test.py     # DNS leak, NXDOMAIN hijack & query tampering security auditor
-│   ├── network.py       # Cross-platform network engine (Win32 / netsh & macOS networksetup)
-│   ├── benchmark.py     # 26-worker parallel UDP DNS latency benchmark engine
-│   └── storage.py       # Presets, badges, favorites, history tracking, custom JSON persistence
+│   ├── __init__.py            # __version__ = "3.0.0"
+│   ├── models.py              # Strict dataclasses & stdlib IP validators
+│   ├── logging_utils.py       # Rotating file logger & debug command trace
+│   ├── backends/              # Modular OS networking backends
+│   │   ├── __init__.py        # Factory returning active OS backend
+│   │   ├── base.py            # Abstract DNSBackend base class
+│   │   ├── windows.py         # Windows netsh/Win32 backend (DoH + IPv6)
+│   │   ├── linux.py           # Linux NetworkManager + systemd-resolved fallback
+│   │   └── macos.py           # macOS networksetup + scutil backend
+│   ├── network.py             # Thin facade + safe rollback + batch interface
+│   ├── storage.py             # Atomic OS config persistence & multi-step undo
+│   ├── benchmark.py           # Concurrent UDP latency benchmark engine
+│   ├── leak_test.py           # True egress resolver leak & tampering auditor
+│   ├── watcher.py             # Live health monitor & auto-failover engine
+│   ├── completions.py         # Bash, Zsh, PowerShell completion generator
+│   └── cli.py                 # Strict argparse CLI with --json, --dry-run, --undo
 ├── ui/
 │   ├── __init__.py
-│   ├── display.py       # Rich TUI layout, status cards, security report panels, grid rendering
-│   └── menu.py          # Fast 1-step dispatcher, undo, favorite pinning, interactive menus
-├── main.py              # Application entry point with CLI routing and interactive loop
-├── DNS.py               # Backward-compatible wrapper
-├── requirements.txt     # Dependencies (rich, questionary, dnspython, pyinstaller)
-├── build.bat            # One-click Windows standalone executable builder with custom icon
-├── build.sh             # One-click macOS standalone executable & .command builder
-├── .gitignore           # Git ignore rules (ignores dist/, build/, *.spec, *.exe, dns_config.json)
-└── README.md            # Comprehensive documentation
+│   ├── display.py             # Rich UI, responsive grid, latency bars
+│   └── menu.py                # Interactive TUI, fuzzy search, settings
+├── tests/                     # Comprehensive test suite with mocked OS commands
+├── main.py                    # Clean application entrypoint
+├── DNS.py                     # Backward-compatible wrapper
+├── pyproject.toml             # Modern packaging (dns-changer & dnsc console scripts)
+├── requirements.txt           # Runtime dependencies
+├── requirements-dev.txt       # Development & packaging dependencies
+├── build.sh                   # Unix build script
+├── build.bat                  # Windows build script
+├── LICENSE                    # MIT License
+└── README.md                  # Comprehensive documentation
 ```
 
 ---

@@ -10,7 +10,7 @@ echo.
 
 :: 1. Ensure Python dependencies are installed
 echo [1/2] Installing Python build dependencies...
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 if %errorlevel% neq 0 (
     echo.
     echo [ERROR] Failed to install Python dependencies. Please check your internet connection.

@@ -10,6 +10,9 @@ ENV/
 .venv/
 .build_venv/
 .upx/
+.pytest_cache/
+.ruff_cache/
+*.log
 
 # Distribution / PyInstaller / Executables
 dist/
@@ -24,3 +27,4 @@ dns_config.json
 .vscode/
 .idea/
 *.swp
+

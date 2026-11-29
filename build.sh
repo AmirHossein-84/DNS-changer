@@ -31,19 +31,21 @@ fi
 # 2. Install build dependencies inside the virtual environment
 echo "[2/3] Installing Python build dependencies..."
 pip install --upgrade pip --quiet 2>/dev/null || true
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
 # 3. Ensure icon assets exist
 ICON_FLAG=""
 if [ "$OS_NAME" = "Darwin" ]; then
     if [ ! -f "assets/DNS-Changer.icns" ] && [ -f "assets/DNS-Changer.ico" ]; then
-        echo "[INFO] Converting application icon to Apple ICNS format..."
-        python3 -c "
+        if python3 -c "import PIL" 2>/dev/null; then
+            echo "[INFO] Converting application icon to Apple ICNS format..."
+            python3 -c "
 from PIL import Image
 img = Image.open('assets/DNS-Changer.ico')
 img.save('assets/DNS-Changer.icns', format='ICNS')
 img.save('assets/DNS-Changer.png', format='PNG')
 " 2>/dev/null || true
+        fi
     fi
     if [ -f "assets/DNS-Changer.icns" ]; then
         ICON_FLAG="--icon=assets/DNS-Changer.icns"

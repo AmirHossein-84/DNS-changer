@@ -11,10 +11,36 @@ permissions:
 
 jobs:
   # =========================================================================
+  # 🧪 Test Gate - Must pass before building binaries
+  # =========================================================================
+  test:
+    name: 🧪 Run Automated Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📥 Check out repository
+        uses: actions/checkout@v4
+
+      - name: 🐍 Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: 📦 Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: 🧪 Run Pytest
+        run: |
+          pytest -v
+
+  # =========================================================================
   # 🪟 Windows Standalone Executable Build
   # =========================================================================
   build-windows:
     name: 🪟 Build Windows (.exe)
+    needs: [test]
     runs-on: windows-latest
     steps:
       - name: 📥 Check out repository
@@ -29,7 +55,7 @@ jobs:
       - name: 📦 Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
 
       - name: ⚙️ Compile Standalone Executable with PyInstaller
         run: |
@@ -47,7 +73,8 @@ jobs:
   # 🍎 macOS Standalone Mach-O Binary & .command Launcher
   # =========================================================================
   build-macos:
-    name: 🍎 Build macOS (Universal)
+    name: 🍎 Build macOS (arm64)
+    needs: [test]
     runs-on: macos-latest
     steps:
       - name: 📥 Check out repository
@@ -62,11 +89,10 @@ jobs:
       - name: 📦 Install dependencies
         run: |
           python3 -m pip install --upgrade pip
-          pip3 install -r requirements.txt
+          pip3 install -r requirements-dev.txt
 
       - name: ⚙️ Compile macOS Standalone Binary & Package Archive
         run: |
-          # 1. Compile binary
           ICON_ARG=""
           if [ -f "assets/DNS-Changer.icns" ]; then
             ICON_ARG="--icon=assets/DNS-Changer.icns"
@@ -74,7 +100,6 @@ jobs:
 
           pyinstaller --console --onefile --noupx --name "DNS-Changer" $ICON_ARG --clean main.py
 
-          # 2. Create double-clickable Finder launcher
           cat << 'EOF' > dist/DNS-Changer.command
           #!/usr/bin/env bash
           DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
@@ -90,16 +115,15 @@ jobs:
 
           chmod +x dist/DNS-Changer dist/DNS-Changer.command
 
-          # 3. Create zip archive
           cd dist
-          zip -r DNS-Changer-macOS-Universal.zip DNS-Changer DNS-Changer.command
+          zip -r DNS-Changer-macOS-arm64.zip DNS-Changer DNS-Changer.command
           cd ..
 
       - name: 📤 Upload macOS Artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-archive
-          path: dist/DNS-Changer-macOS-Universal.zip
+          path: dist/DNS-Changer-macOS-arm64.zip
           if-no-files-found: error
 
   # =========================================================================
@@ -107,6 +131,7 @@ jobs:
   # =========================================================================
   build-linux:
     name: 🐧 Build Linux (x86_64)
+    needs: [test]
     runs-on: ubuntu-latest
     steps:
       - name: 📥 Check out repository
@@ -121,7 +146,7 @@ jobs:
       - name: 📦 Install dependencies
         run: |
           python3 -m pip install --upgrade pip
-          pip3 install -r requirements.txt
+          pip3 install -r requirements-dev.txt
 
       - name: ⚙️ Compile Standalone Linux Binary & Tarball
         run: |
@@ -142,7 +167,7 @@ jobs:
           if-no-files-found: error
 
   # =========================================================================
-  # 🚀 Publish GitHub Release with all Assets
+  # 🚀 Publish GitHub Release with all Assets and Checksums
   # =========================================================================
   publish-release:
     name: 🚀 Publish GitHub Release
@@ -151,6 +176,11 @@ jobs:
     steps:
       - name: 📥 Check out repository
         uses: actions/checkout@v4
+
+      - name: 🐍 Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - name: 📂 Download Windows Binary
         uses: actions/download-artifact@v4
@@ -176,8 +206,16 @@ jobs:
           if [ -n "${{ github.ref_name }}" ] && [[ "${{ github.ref_name }}" == v* ]]; then
             echo "tag=${{ github.ref_name }}" >> $GITHUB_OUTPUT
           else
-            echo "tag=v2.1.0" >> $GITHUB_OUTPUT
+            TAG=$(python3 -c "import core; print('v' + core.__version__)")
+            echo "tag=$TAG" >> $GITHUB_OUTPUT
           fi
+
+      - name: 🔐 Generate SHA256 Checksums
+        run: |
+          cd release_assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cd ..
 
       - name: 🎉 Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
@@ -189,8 +227,9 @@ jobs:
           generate_release_notes: true
           files: |
             release_assets/DNS-Changer-Windows.exe
-            release_assets/DNS-Changer-macOS-Universal.zip
+            release_assets/DNS-Changer-macOS-arm64.zip
             release_assets/DNS-Changer-Linux-x86_64
             release_assets/DNS-Changer-Linux.tar.gz
+            release_assets/SHA256SUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
