@@ -2,6 +2,9 @@ name: 🚀 Build & Release Multi-OS Binaries
 
 on:
   push:
+    branches:
+      - main
+      - master
     tags:
       - 'v*'
   workflow_dispatch:
@@ -33,7 +36,7 @@ jobs:
 
       - name: 🧪 Run Pytest
         run: |
-          pytest -v
+          python -m pytest -v
 
   # =========================================================================
   # 🪟 Windows Standalone Executable Build
@@ -60,7 +63,7 @@ jobs:
       - name: ⚙️ Compile Standalone Executable with PyInstaller
         run: |
           pyinstaller --console --uac-admin --onefile --noupx --name "DNS-Changer" --icon="assets/DNS-Changer.ico" --clean main.py
-          Move-Item -Path "dist/DNS-Changer.exe" -Destination "dist/DNS-Changer-Windows.exe"
+          Move-Item -Path "dist/DNS-Changer.exe" -Destination "dist/DNS-Changer-Windows.exe" -Force
 
       - name: 📤 Upload Windows Artifact
         uses: actions/upload-artifact@v4
@@ -221,8 +224,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.vars.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: ⚡ DNS Changer Pro ${{ steps.vars.outputs.tag }}
-          draft: false
+          draft: true
           prerelease: false
           generate_release_notes: true
           files: |
