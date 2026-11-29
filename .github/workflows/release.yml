@@ -12,6 +12,9 @@ on:
 permissions:
   contents: write
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 jobs:
   # =========================================================================
   # 🧪 Test Gate - Must pass before building binaries
@@ -229,6 +232,7 @@ jobs:
           draft: true
           prerelease: false
           generate_release_notes: true
+          body_path: RELEASE_NOTES.md
           files: |
             release_assets/DNS-Changer-Windows.exe
             release_assets/DNS-Changer-macOS-arm64.zip
