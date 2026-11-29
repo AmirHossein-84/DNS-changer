@@ -3,7 +3,6 @@ DNS Changer Pro - Main Application Entrypoint
 Cross-platform terminal DNS switcher, benchmark & security auditor.
 """
 
-import os
 import sys
 import time
 

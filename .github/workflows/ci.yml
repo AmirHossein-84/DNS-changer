@@ -33,8 +33,8 @@ jobs:
 
       - name: 🔍 Lint with Ruff
         run: |
-          ruff check .
+          python -m ruff check .
 
       - name: 🧪 Run Pytest test suite
         run: |
-          pytest -v
+          python -m pytest -v

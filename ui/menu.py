@@ -4,12 +4,11 @@ Unified TUI: direct fuzzy search/IP entry, category filter, options,
 custom profiles with IPv6 & DoH, live watch mode, and safe auto-rollback.
 """
 
-import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
-from core import benchmark, leak_test, logging_utils, network, storage
-from core.models import AppSettings, is_valid_ip, is_valid_ipv4, is_valid_ipv6
+from core import benchmark, leak_test, network, storage
+from core.models import AppSettings, is_valid_ipv4, is_valid_ipv6
 from ui import display
 from ui.display import console
 
@@ -265,7 +264,7 @@ def handle_leak_test(adapter_name: str, current_dns: Dict[str, Any]):
         TextColumn("[progress.description]{task.description}"),
         console=display.console,
     ) as progress:
-        task = progress.add_task("[cyan]Running DNS Leak, Egress IP & NXDOMAIN Hijack Audit...", total=None)
+        progress.add_task("[cyan]Running DNS Leak, Egress IP & NXDOMAIN Hijack Audit...", total=None)
         report = leak_test.run_dns_leak_audit(
             adapter_name,
             current_dns.get("servers", []),
@@ -566,9 +565,10 @@ def handle_switch_adapter(current_adapter: str) -> str:
 
 def handle_watch_mode(adapter_name: str):
     """Runs live watch health monitor in the TUI."""
-    import questionary
+    from rich.box import ROUNDED
     from rich.live import Live
     from rich.table import Table
+
     from core import watcher
 
     settings = storage.load_settings()

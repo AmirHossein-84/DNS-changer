@@ -14,7 +14,7 @@ import subprocess
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.backends.base import DNSBackend
-from core.models import is_valid_ipv4, is_valid_ipv6
+from core.models import is_valid_ip, is_valid_ipv4, is_valid_ipv6
 from core.storage import identify_dns_provider
 
 IPV4_PATTERN = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
@@ -359,7 +359,6 @@ class LinuxDNSBackend(DNSBackend):
             is_up = "UP" in flags or operstate == "UP"
             state_str = "Connected" if is_up else "Disconnected"
 
-            link_type = link.get("link_type", "")
             norm_type = (
                 "Wireless" if "wlan" in ifname or "wifi" in ifname
                 else ("VPN" if "tun" in ifname or "wg" in ifname else "Dedicated")

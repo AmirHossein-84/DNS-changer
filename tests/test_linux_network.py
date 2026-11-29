@@ -1,6 +1,6 @@
 import subprocess
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from core import network
 from core.backends.linux import LinuxDNSBackend
@@ -145,7 +145,6 @@ class TestLinuxNetwork(unittest.TestCase):
         backend = LinuxDNSBackend()
 
         def cmd_side_effect(cmd, **kwargs):
-            cmd_str = " ".join(cmd)
             if "con" in cmd and "show" in cmd and "-f" in cmd:
                 # Return UUID,NAME,DEVICE line
                 return subprocess.CompletedProcess(

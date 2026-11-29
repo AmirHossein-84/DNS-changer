@@ -11,7 +11,6 @@ from typing import Any, Dict, List, Optional
 
 import core
 from core import benchmark, completions, leak_test, logging_utils, network, storage
-from core.logging_utils import get_logger
 from core.models import AppSettings
 from ui.display import console
 
@@ -204,7 +203,6 @@ def handle_cli(args: Optional[List[str]] = None) -> bool:
     if parsed.debug:
         logging_utils.setup_logging(debug=True)
 
-    logger = get_logger()
     settings: AppSettings = storage.load_settings()
 
     # 1. Version flag

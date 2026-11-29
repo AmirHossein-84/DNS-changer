@@ -4,10 +4,9 @@ Provides rotating file logging and debug command tracing.
 """
 
 import logging
-from logging.handlers import RotatingFileHandler
-import os
-from pathlib import Path
 import sys
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from typing import List, Optional
 
 _LOGGER: Optional[logging.Logger] = None

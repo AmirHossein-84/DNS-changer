@@ -8,12 +8,10 @@ import ctypes
 import ipaddress
 import re
 import socket
-import subprocess
-import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.backends.base import DNSBackend
-from core.models import is_valid_ip, is_valid_ipv4, is_valid_ipv6
+from core.models import is_valid_ipv4, is_valid_ipv6
 from core.storage import identify_dns_provider
 
 IPV4_PATTERN = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
@@ -75,16 +73,16 @@ class WindowsDNSBackend(DNSBackend):
                     iface_body = sections[i + 1]
 
                     iface_ips = []
-                    for l in iface_body.splitlines():
-                        if "IP Address" in l or "IPv4 Address" in l or "IP-Adresse" in l or "Adresse IP" in l:
-                            for ip in IPV4_PATTERN.findall(l):
+                    for line in iface_body.splitlines():
+                        if "IP Address" in line or "IPv4 Address" in line or "IP-Adresse" in line or "Adresse IP" in line:
+                            for ip in IPV4_PATTERN.findall(line):
                                 if not ip.startswith("0.") and not ip.startswith("169.254.") and ip not in iface_ips:
                                     iface_ips.append(ip)
 
                     gateway_ips = []
-                    for l in iface_body.splitlines():
-                        if "Default Gateway" in l or "Standardgateway" in l or "Passerelle par défaut" in l:
-                            for g in IPV4_PATTERN.findall(l):
+                    for line in iface_body.splitlines():
+                        if "Default Gateway" in line or "Standardgateway" in line or "Passerelle par défaut" in line:
+                            for g in IPV4_PATTERN.findall(line):
                                 if not g.startswith("0.") and not g.startswith("255.") and g not in gateway_ips:
                                     gateway_ips.append(g)
 
@@ -197,17 +195,17 @@ class WindowsDNSBackend(DNSBackend):
         if res_show.returncode == 0:
             lines = res_show.stdout.splitlines()
             start_idx = 0
-            for idx, l in enumerate(lines):
-                if "---" in l:
+            for idx, line in enumerate(lines):
+                if "---" in line:
                     start_idx = idx + 1
                     break
 
-            for l in lines[start_idx:]:
-                l = l.strip()
-                if not l:
+            for line in lines[start_idx:]:
+                line = line.strip()
+                if not line:
                     continue
                 # Split on 2 or more consecutive spaces to preserve multi-word fields
-                parts = re.split(r"\s{2,}", l)
+                parts = re.split(r"\s{2,}", line)
                 if len(parts) >= 4:
                     admin_state = parts[0].strip()
                     state_raw = parts[1].strip()

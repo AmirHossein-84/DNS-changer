@@ -3,10 +3,10 @@ DNS Changer Pro - Base DNS Backend
 Defines abstract interface and common command execution helpers.
 """
 
-from abc import ABC, abstractmethod
 import subprocess
 import sys
 import time
+from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.logging_utils import log_command
@@ -46,7 +46,7 @@ class DNSBackend(ABC):
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             log_command(cmd, res.returncode, elapsed_ms, stderr=res.stderr)
             return res
-        except subprocess.TimeoutExpired as e:
+        except subprocess.TimeoutExpired:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             err_msg = f"Command timed out after {timeout}s: {' '.join(cmd)}"
             log_command(cmd, 124, elapsed_ms, stderr=err_msg)

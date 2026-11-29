@@ -4,13 +4,13 @@ IP validation, favorites pinning, undo history stack, and profile import/export.
 """
 
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from core import storage
-from core.models import AppSettings, is_valid_ip, is_valid_ipv4, is_valid_ipv6
+from core.models import is_valid_ip, is_valid_ipv4, is_valid_ipv6
 
 
 class TestStorage(unittest.TestCase):

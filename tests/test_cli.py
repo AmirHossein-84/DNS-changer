@@ -5,7 +5,6 @@ dry-run simulation, shell completions, and adapter existence checks.
 
 import io
 import json
-import sys
 import unittest
 from unittest.mock import patch
 
@@ -68,7 +67,7 @@ class TestCLI(unittest.TestCase):
         """
         fake_adapters = [{"name": "Wi-Fi", "state": "Connected", "type": "Wireless"}]
         with patch("core.network.get_all_adapters_and_config", return_value=(fake_adapters, "Wi-Fi", {})):
-            with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
+            with patch("sys.stdout", new_callable=io.StringIO):
                 with self.assertRaises(SystemExit) as cm:
                     cli.handle_cli(["--adapter", "NonExistentEthernet99", "--status"])
                 self.assertEqual(cm.exception.code, 1)

@@ -3,7 +3,6 @@ DNS Changer Pro - Shell Autocompletion Script Generator
 Generates autocompletion scripts for Bash, Zsh, and PowerShell.
 """
 
-from typing import List
 
 CLI_FLAGS = [
     "--set", "-s",

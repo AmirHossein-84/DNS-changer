@@ -6,11 +6,10 @@ and cache flushing using networksetup and dscacheutil.
 
 import re
 import socket
-import subprocess
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.backends.base import DNSBackend
-from core.models import is_valid_ip, is_valid_ipv4, is_valid_ipv6
+from core.models import is_valid_ipv4, is_valid_ipv6
 from core.storage import identify_dns_provider
 
 IPV4_PATTERN = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")

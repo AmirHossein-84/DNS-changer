@@ -6,7 +6,7 @@ to a healthy backup provider when degradation or outage is detected.
 
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Optional
 
 from core.logging_utils import get_logger
 from core.network import get_current_dns, set_dns, verify_dns_connectivity

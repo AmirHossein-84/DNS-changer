@@ -5,7 +5,7 @@ scutil DHCP parsing, and Iranian private-IP router-default protection.
 
 import subprocess
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from core.backends.macos import MacOSDNSBackend
 
@@ -38,7 +38,6 @@ class TestMacOSNetwork(unittest.TestCase):
         is NEVER marked is_router_default=True on macOS.
         """
         def cmd_side_effect(cmd, **kwargs):
-            cmd_str = " ".join(cmd)
             if "-listallnetworkservices" in cmd:
                 return subprocess.CompletedProcess(cmd, 0, stdout="Wi-Fi\n", stderr="")
             if "-getinfo" in cmd:

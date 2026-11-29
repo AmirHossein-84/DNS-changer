@@ -2,8 +2,8 @@
 DNS Changer Pro - Core Data Models and IP Validators
 """
 
-from dataclasses import asdict, dataclass, field
 import ipaddress
+from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
 
 

@@ -7,15 +7,14 @@ favorites pinning, custom profiles, and cross-platform config directories.
 import difflib
 import json
 import os
-from pathlib import Path
 import re
-import shutil
 import sys
 import tempfile
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from core.models import AppSettings, DNSProvider, is_valid_ip, is_valid_ipv4, is_valid_ipv6
+from core.models import AppSettings, DNSProvider, is_valid_ip, is_valid_ipv6
 
 # Canonical list of all built-in DNS providers with categories, tags, and DoH/DoT metadata
 CANONICAL_PROVIDERS: List[DNSProvider] = [
@@ -865,7 +864,6 @@ def find_provider_by_query(
             return p
 
     # Case 6: Fuzzy matching with difflib
-    names = [p["name"] for p in providers]
     name_map = {p["name"].lower(): p for p in providers}
     matches = difflib.get_close_matches(q_lower, list(name_map.keys()), n=1, cutoff=0.6)
     if matches:

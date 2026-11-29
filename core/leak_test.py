@@ -185,7 +185,6 @@ def run_dns_leak_audit(
         {"domain": "dns.google", "expected": ["8.8.8.8", "8.8.4.4"]},
     ]
 
-    tamper_clean = True
     any_reachable = False
 
     for check in known_checks:
@@ -204,7 +203,6 @@ def run_dns_leak_audit(
             matched = any(ip in check["expected"] for ip in resolved)
             if not matched:
                 report["tampering_detected"] = True
-                tamper_clean = False
                 report["tampering_details"].append({
                     "domain": check["domain"],
                     "expected": check["expected"],

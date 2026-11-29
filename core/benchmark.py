@@ -3,8 +3,8 @@ DNS Changer Pro - Concurrent DNS Benchmark Engine
 Measures UDP Port 53 resolution latency, packet loss, and jitter across providers.
 """
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Dict, List, Optional
 
 from core.models import is_valid_ip

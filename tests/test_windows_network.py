@@ -5,7 +5,7 @@ IPv4/IPv6 dual stack, Windows 11 DoH encryption, and dry-run safety.
 
 import subprocess
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from core.backends.windows import WindowsDNSBackend
 
@@ -45,7 +45,6 @@ Aktiviert      Verbunden          Dediziert      WLAN
 Aktiviert      Nicht verbunden    Dediziert      Ethernet
 """
         def cmd_side_effect(cmd, **kwargs):
-            cmd_str = " ".join(cmd)
             if "ipv4" in cmd and "show" in cmd and "config" in cmd:
                 return subprocess.CompletedProcess(cmd, 0, stdout=config_stdout, stderr="")
             if "ipv6" in cmd and "show" in cmd and "dnsservers" in cmd:
