@@ -322,7 +322,7 @@ DNS-changer/
 │   ├── DNS-Changer.icns
 │   └── DNS-Changer.png
 ├── core/
-│   ├── __init__.py            # __version__ = "3.0.0"
+│   ├── __init__.py            # __version__ = "3.1.0"
 │   ├── models.py              # Strict dataclasses & stdlib IP validators
 │   ├── logging_utils.py       # Rotating file logger & debug command trace
 │   ├── backends/              # Modular OS networking backends

@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import core
 from core.models import AppSettings, DNSProvider, is_valid_ip, is_valid_ipv4, is_valid_ipv6
 
 # Canonical list of all built-in DNS providers with categories, tags, and DoH/DoT metadata
@@ -985,7 +986,7 @@ def export_profiles(filepath: str) -> Tuple[bool, str]:
         dest = Path(filepath)
         dest.parent.mkdir(parents=True, exist_ok=True)
         payload = {
-            "version": "3.0.0",
+            "version": core.__version__,
             "exported_at": time.time(),
             "custom_dns": load_custom_dns(),
             "favorites": get_favorites(),

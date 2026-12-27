@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import core
 from core import cli, network, storage
 
 
@@ -34,12 +35,13 @@ class TestCLI(unittest.TestCase):
             self.assertNotEqual(cm.exception.code, 0)
 
     def test_version_flag(self):
-        """Verifies --version outputs version and exits with 0."""
+        """Verifies --version outputs synchronized semantic version and exits with 0."""
+        self.assertRegex(core.__version__, r"^\d+\.\d+\.\d+$")
         with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
             with self.assertRaises(SystemExit) as cm:
                 cli.handle_cli(["--version"])
             self.assertEqual(cm.exception.code, 0)
-            self.assertIn("DNS Changer Pro v3.0.0", mock_out.getvalue())
+            self.assertIn(f"DNS Changer Pro v{core.__version__}", mock_out.getvalue())
 
     def test_completions_flag(self):
         """Verifies --completions bash prints bash completion code and exits 0."""

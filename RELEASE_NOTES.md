@@ -1,49 +1,28 @@
-# ⚡ DNS Changer Pro v3.0.0 — Major Architecture & Feature Release
+# ⚡ DNS Changer Pro v3.1.0 — IPv6 Overhaul, Cloudflare Family & Profile Updates
 
-Welcome to **DNS Changer Pro v3.0.0**! This milestone release represents a ground-up architectural rewrite, introducing modular OS backends, an advanced DNS security & leak auditor, a concurrent latency benchmarking engine with live health monitoring, and a full-featured terminal interface.
+Welcome to **DNS Changer Pro v3.1.0**! This minor feature release focuses on making IPv6 DNS management as reliable and intuitive as IPv4 across Windows, Linux, and macOS, expands the built-in filtering profiles, and cleans up deprecated presets.
 
 ---
 
-## 🌟 Highlights & Key Features
+## 🌟 What's New in v3.1.0
 
-### 1. 🌐 Modular Cross-Platform Backends
-DNS Changer Pro now features dedicated, OS-native backend implementations:
-- **Windows (`netsh` & Win32 API):** Locale-independent parsing resilient to multi-word localized statuses (e.g., German `"Nicht verbunden"`), full IPv4/IPv6 dual-stack support, Windows 11 native DNS-over-HTTPS (DoH) encryption (`netsh dns add encryption`), and automatic cache flushing (`ipconfig /flushdns`).
-- **Linux (`nmcli` + `resolvectl`):** Atomic configuration updates via connection UUID, single-batch IPv4 & IPv6 modifications, live interface reapplying (`nmcli device reapply`) to prevent connection drops, non-interactive `sudo -n` elevation checks, and automatic fallback to `systemd-resolved` when NetworkManager is not present.
-- **macOS (`networksetup` + `scutil`):** Precise interface discovery, return code verification, and DHCP resolution parsing via `scutil --dns`.
+### 1. 🌐 Reliable IPv6 & Dual-Stack DNS Support
+- **Windows `netsh` IPv6 Fix:** Fixed `has_ipv6_enabled()` using the correct `netsh interface ipv6 show interfaces interface=<name>` syntax so IPv6 DNS servers are reliably applied on Windows.
+- **Clean IPv6 Discovery:** Filtered out Windows' deprecated `fec0:0:0:ffff::1`–`3` site-local placeholder entries and fixed `netsh` continuation-line and localized parsing.
+- **IPv6-Only & Dual-Stack Switching:** Both built-in and user custom profiles now support IPv6-only, IPv4-only, and dual-stack configurations—including direct IPv6 or mixed IPv4+IPv6 entry at the prompt or via CLI.
+- **Graceful Fallback:** Unavailable or disabled IPv6 on an adapter is reported clearly without disrupting existing IPv4 DNS functionality.
+- **Unified Undo & Safe Rollback:** Undo (`[U]` / `--undo`) and Dead-Man's Switch rollback (`--safe`) accurately restore all IPv4/IPv6 DHCP and static state combinations.
+- **TUI & CLI IPv6 Controls:**
+  - New **`[V]` IPv6 Manager** in the interactive terminal UI (apply IPv6-only or dual-stack profiles, enter custom IPv6 servers, reset IPv6 to DHCPv6/RA, or switch IPv6 policy).
+  - New CLI flags: `--ipv6`, `--clear-ipv6`, and `--ipv6-mode` (`dual_stack`, `clear_on_ipv4_only`, `preserve`).
+- **Leak Audit Accuracy:** Matching dual-stack configurations (such as Cloudflare IPv4 + Cloudflare IPv6) are now recognized as `SECURE` instead of triggering a false `LEAK_RISK`.
 
-### 2. 🛡️ Advanced DNS Leak & Hijack Auditor
-Detect whether your traffic is leaking or being intercepted with a 5-tier security assessment:
-- **`SECURE`:** All egress queries cleanly route through your configured DNS resolvers.
-- **`WARNING`:** NXDOMAIN hijacking detected (invalid or non-existent domains resolve to malicious advertisement or redirection IPs).
-- **`LEAK_RISK`:** Resolver mismatch or unencrypted IPv6 queries leaking past your configured IPv4 resolver.
-- **`UNREACHABLE`:** The configured DNS server is unresponsive or dropping packets.
-- **`COMPROMISED`:** Query tampering detected (canonical domains like `one.one.one.one` or `dns.google` return forged IP addresses).
+### 2. 🛡️ Built-In DNS Profile Updates
+- **Added Cloudflare Family (`1.1.1.3`):** Dedicated malware and adult-content filtering profile (`1.1.1.3`, `1.0.0.3`, `2606:4700:4700::1113`, `2606:4700:4700::1003`, DoH `https://family.cloudflare-dns.com/dns-query`, DoT `family.cloudflare-dns.com`), while preserving standard unfiltered **Cloudflare (`1.1.1.1`)**, **Quad9 (`9.9.9.9`)**, and **Google (`8.8.8.8`)**.
+- **Removed Built-In Shecan Presets:** Removed built-in Shecan profiles and references since Shecan now has its own dedicated application. Unrelated Iranian DNS profiles and user-created custom profiles remain untouched.
 
-### 3. ⚡ Concurrent Latency Benchmark & Live Watcher
-- **UDP Benchmark:** Concurrently benchmarks provider latencies across multiple trials without aborting on occasional packet drops. Ranks servers by reliability, packet loss percentage, and min/average latency.
-- **👁️ Live Watcher & Auto-Failover:** A background daemon and live terminal table that continuously audits DNS health (`--watch`), alerting or automatically switching to your secondary DNS if latency exceeds thresholds or queries fail.
-
-### 4. 💾 Crash-Proof Storage, Favorites Pinning & Multi-Step Undo
-- **OS-Standard Config Paths:** Stores settings cleanly in standard locations (`%APPDATA%`, `~/.config`, `~/Library/Application Support`), honoring real user homes even when running under `sudo`.
-- **Atomic File Writes:** Safe configuration saves via temporary files and atomic `os.replace` + `fsync` to eliminate file corruption.
-- **Multi-Step Undo Stack:** Revert up to 10 previous DNS configurations across any adapter using `--undo` or pressing `[U]` in the TUI.
-- **Favorites Pinning:** Pin your most frequently used DNS providers to the top of the menu (`0..k-1`).
-- **Profile Import/Export:** Back up or migrate custom DNS configurations via `--export` and `--import`.
-
-### 5. 🇮🇷 Curated Anti-Sanction & Bypass Catalog
-Built-in presets for international and regional anti-sanction services:
-- **Anti-Sanction & Gaming:** Electro, 403 Online, Radar Game, Bogzar, Gozar, Host Iran.
-- **RFC 1918 Private IP Protection:** Accurately recognizes legitimate anti-sanction servers using private ranges (`10.202.10.202`, `10.202.10.10`, `172.29.2.100`) as static custom resolvers, never misidentifying them as router defaults.
-- **Global & Privacy:** Cloudflare (1.1.1.1), Google Public DNS, Quad9 (Malware Blocking), AdGuard (Ad-blocking), OpenDNS, CleanBrowsing, DNS.Watch, OpenNIC.
-
-### 6. 💻 Strict CLI & Interactive Terminal UX
-- **Interactive TUI:** Powered by `rich` and `questionary`, featuring dynamic OS status cards, latency visualization bars, fuzzy search, and single-key navigation.
-- **Comprehensive CLI Automation:**
-  - `--dry-run`: Preview all underlying OS commands without mutating network settings.
-  - `--json`: Output machine-readable structured JSON for scripting and integrations.
-  - `--safe`: Dead-man's switch auto-rollback if applying new DNS drops internet connectivity.
-  - `--completions [bash|zsh|powershell]`: Generate native shell tab-completion scripts.
+### 3. 🚀 Automated Semantic Versioning & Release Pipeline
+- Future releases on `main` automatically determine the next semantic version (`major`/`minor`/`patch`), synchronize `core/__init__.py` and `pyproject.toml`, pass all CI test/lint gates, tag the exact versioned commit, and publish a non-draft GitHub Release without overwriting existing tags or releases.
 
 ---
 
@@ -59,10 +38,9 @@ Built-in presets for international and regional anti-sanction services:
 
 ---
 
-## 🚀 Quickstart Guide
+## 🚀 Quickstart
 
-### Option 1: Standalone Binaries (No Python Required)
-Download the binary for your operating system from the **Assets** section below, make it executable (Linux/macOS), and run:
+### Standalone Binaries (No Python Required)
 ```bash
 # Linux
 chmod +x DNS-Changer-Linux-x86_64
@@ -73,61 +51,31 @@ unzip DNS-Changer-macOS-arm64.zip
 ./DNS-Changer.command
 
 # Windows
-# Right-click DNS-Changer-Windows.exe and Run as Administrator (or launch from an elevated terminal)
+# Double-click DNS-Changer-Windows.exe (elevates via UAC) or run from an elevated terminal
 ```
 
-### Option 2: Install via pipx / pip
+### CLI Examples
 ```bash
-# Install globally in an isolated environment
-pipx install git+https://github.com/AmirHossein-84/DNS-changer.git
+# Apply Cloudflare Family (1.1.1.3 + IPv6)
+dns-changer --set "cloudflare family"
 
-# Launch the interactive menu
-dns-changer
+# Set IPv6 DNS independently without changing IPv4
+dns-changer --ipv6 cloudflare
+dns-changer --clear-ipv6
 
-# Or use the short CLI alias
-dnsc --status
-```
-
----
-
-## 🛠️ CLI Cheat Sheet
-
-```bash
-# Apply a preset with safe connectivity auto-rollback
-dns-changer --set cloudflare --safe
-
-# Test commands safely without mutating system network configuration
-dns-changer --set radar --dry-run
-
-# Run DNS leak and query tampering auditor
-dns-changer --leak-test
-
-# Concurrently benchmark all DNS providers
-dns-changer --benchmark
-
-# Revert to previous DNS configuration
+# Revert to previous IPv4/IPv6 state
 dns-changer --undo
-
-# Reset active adapter to automatic DHCP
-dns-changer --clear
-
-# Start live health monitoring daemon
-dns-changer --watch
-
-# Export all presets and custom DNS servers to JSON
-dns-changer --export my-dns-backup.json
 ```
 
 ---
 
 ## 🔐 Checksum Verification
 
-Verify asset integrity against `SHA256SUMS.txt`:
 ```bash
-# On Linux/macOS
+# Linux / macOS
 sha256sum -c SHA256SUMS.txt
 
-# On Windows (PowerShell)
+# Windows (PowerShell)
 Get-FileHash -Algorithm SHA256 .\DNS-Changer-Windows.exe
 ```
 

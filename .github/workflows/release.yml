@@ -5,26 +5,97 @@ on:
     branches:
       - main
       - master
-    tags:
-      - 'v*'
   workflow_dispatch:
+    inputs:
+      bump:
+        description: "Semantic version bump policy (auto uses commits/version, or force major/minor/patch)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
   # =========================================================================
-  # 🧪 Test Gate - Must pass before building binaries
+  # 1. Determine Target Semantic Version & Check Tag/Release Uniqueness
+  # =========================================================================
+  determine-version:
+    name: 🏷️ Determine Release Version
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'chore(release):')
+    outputs:
+      should_release: ${{ steps.plan.outputs.should_release }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      needs_bump: ${{ steps.plan.outputs.needs_bump }}
+      bump_level: ${{ steps.plan.outputs.bump_level }}
+      latest_tag: ${{ steps.plan.outputs.latest_tag }}
+    steps:
+      - name: 📥 Check out repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 🐍 Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 🔢 Compute next semantic version
+        id: plan
+        run: |
+          git fetch origin --tags --force
+          OVERRIDE="${{ github.event.inputs.bump || 'auto' }}"
+          python3 .github/scripts/release_version.py plan \
+            --override-bump "$OVERRIDE" \
+            --event-name "${{ github.event_name }}"
+
+      - name: 🛡️ Guard against overwriting existing tag or release
+        if: steps.plan.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.plan.outputs.tag }}"
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::Git tag '$TAG' already exists on origin. Refusing to overwrite."
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::GitHub Release '$TAG' already exists. Refusing to overwrite."
+            exit 1
+          fi
+          echo "Verified '$TAG' is new and safe to create."
+
+  # =========================================================================
+  # 2. CI Lint & Test Gate (Must Pass on All Platforms Before Bump/Build)
   # =========================================================================
   test:
-    name: 🧪 Run Automated Tests
-    runs-on: ubuntu-latest
+    name: 🧪 Lint & Test (${{ matrix.os }})
+    needs: [determine-version]
+    if: needs.determine-version.outputs.should_release == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - name: 📥 Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: 🐍 Set up Python 3.12
         uses: actions/setup-python@v5
@@ -37,20 +108,83 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
 
-      - name: 🧪 Run Pytest
+      - name: 🔄 Apply version bump in workspace for validation
+        if: needs.determine-version.outputs.needs_bump == 'true'
+        run: |
+          python .github/scripts/release_version.py apply --version "${{ needs.determine-version.outputs.version }}" --latest-tag "${{ needs.determine-version.outputs.latest_tag }}"
+
+      - name: 🔍 Lint with Ruff
+        run: |
+          python -m ruff check .
+
+      - name: 🧪 Run Pytest suite
         run: |
           python -m pytest -v
 
   # =========================================================================
-  # 🪟 Windows Standalone Executable Build
+  # 3. Synchronize Version Files in Git (Only When Auto-Bumped)
   # =========================================================================
-  build-windows:
-    name: 🪟 Build Windows (.exe)
-    needs: [test]
-    runs-on: windows-latest
+  bump-and-prepare:
+    name: 📝 Synchronize Release Commit
+    needs: [determine-version, test]
+    if: needs.determine-version.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      release_sha: ${{ steps.prep.outputs.release_sha }}
     steps:
       - name: 📥 Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 🐍 Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 📝 Commit version bump if needed
+        id: prep
+        run: |
+          if [ "${{ needs.determine-version.outputs.needs_bump }}" != "true" ]; then
+            echo "release_sha=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git fetch origin "${{ github.ref_name }}"
+          REMOTE_HEAD=$(git rev-parse "origin/${{ github.ref_name }}")
+          if [ "$REMOTE_HEAD" != "${{ github.sha }}" ]; then
+            echo "::error::Branch '${{ github.ref_name }}' advanced ($REMOTE_HEAD != ${{ github.sha }}). Aborting stale release."
+            exit 1
+          fi
+
+          VERSION="${{ needs.determine-version.outputs.version }}"
+          TAG="${{ needs.determine-version.outputs.tag }}"
+          LATEST_TAG="${{ needs.determine-version.outputs.latest_tag }}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          python3 .github/scripts/release_version.py apply --version "$VERSION" --latest-tag "$LATEST_TAG"
+          git add core/__init__.py pyproject.toml README.md RELEASE_NOTES.md
+          git commit -m "chore(release): $TAG"
+          git push origin "HEAD:${{ github.ref_name }}"
+
+          NEW_SHA=$(git rev-parse HEAD)
+          echo "release_sha=$NEW_SHA" >> "$GITHUB_OUTPUT"
+
+  # =========================================================================
+  # 4A. Windows Standalone Executable Build
+  # =========================================================================
+  build-windows:
+    name: 🪟 Build Windows (.exe)
+    needs: [determine-version, bump-and-prepare]
+    if: needs.determine-version.outputs.should_release == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: 📥 Check out versioned release commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.bump-and-prepare.outputs.release_sha }}
 
       - name: 🐍 Set up Python 3.12
         uses: actions/setup-python@v5
@@ -62,11 +196,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
+
+      - name: ✅ Verify synchronized application version
+        run: |
+          python -c "import core; v = '${{ needs.determine-version.outputs.version }}'; assert core.__version__ == v, f'{core.__version__} != {v}'"
 
       - name: ⚙️ Compile Standalone Executable with PyInstaller
         run: |
           pyinstaller --console --uac-admin --onefile --noupx --name "DNS-Changer" --icon="assets/DNS-Changer.ico" --clean main.py
           Move-Item -Path "dist/DNS-Changer.exe" -Destination "dist/DNS-Changer-Windows.exe" -Force
+          if (-not (Test-Path "dist/DNS-Changer-Windows.exe")) { throw "Windows binary missing" }
 
       - name: 📤 Upload Windows Artifact
         uses: actions/upload-artifact@v4
@@ -76,15 +215,18 @@ jobs:
           if-no-files-found: error
 
   # =========================================================================
-  # 🍎 macOS Standalone Mach-O Binary & .command Launcher
+  # 4B. macOS Standalone Mach-O Binary & .command Launcher
   # =========================================================================
   build-macos:
     name: 🍎 Build macOS (arm64)
-    needs: [test]
+    needs: [determine-version, bump-and-prepare]
+    if: needs.determine-version.outputs.should_release == 'true'
     runs-on: macos-latest
     steps:
-      - name: 📥 Check out repository
+      - name: 📥 Check out versioned release commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.bump-and-prepare.outputs.release_sha }}
 
       - name: 🐍 Set up Python 3.12
         uses: actions/setup-python@v5
@@ -96,6 +238,10 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           pip3 install -r requirements-dev.txt
+
+      - name: ✅ Verify synchronized application version
+        run: |
+          python3 -c "import core; v = '${{ needs.determine-version.outputs.version }}'; assert core.__version__ == v, f'{core.__version__} != {v}'"
 
       - name: ⚙️ Compile macOS Standalone Binary & Package Archive
         run: |
@@ -120,6 +266,7 @@ jobs:
           EOF
 
           chmod +x dist/DNS-Changer dist/DNS-Changer.command
+          ./dist/DNS-Changer --version | grep -F "v${{ needs.determine-version.outputs.version }}"
 
           cd dist
           zip -r DNS-Changer-macOS-arm64.zip DNS-Changer DNS-Changer.command
@@ -133,15 +280,18 @@ jobs:
           if-no-files-found: error
 
   # =========================================================================
-  # 🐧 Linux Standalone Binary & Tarball
+  # 4C. Linux Standalone Binary & Tarball
   # =========================================================================
   build-linux:
     name: 🐧 Build Linux (x86_64)
-    needs: [test]
+    needs: [determine-version, bump-and-prepare]
+    if: needs.determine-version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: 📥 Check out repository
+      - name: 📥 Check out versioned release commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.bump-and-prepare.outputs.release_sha }}
 
       - name: 🐍 Set up Python 3.12
         uses: actions/setup-python@v5
@@ -154,10 +304,15 @@ jobs:
           python3 -m pip install --upgrade pip
           pip3 install -r requirements-dev.txt
 
+      - name: ✅ Verify synchronized application version
+        run: |
+          python3 -c "import core; v = '${{ needs.determine-version.outputs.version }}'; assert core.__version__ == v, f'{core.__version__} != {v}'"
+
       - name: ⚙️ Compile Standalone Linux Binary & Tarball
         run: |
           pyinstaller --console --onefile --noupx --name "DNS-Changer" --clean main.py
           chmod +x dist/DNS-Changer
+          ./dist/DNS-Changer --version | grep -F "v${{ needs.determine-version.outputs.version }}"
           cp dist/DNS-Changer dist/DNS-Changer-Linux-x86_64
           cd dist
           tar -czvf DNS-Changer-Linux.tar.gz DNS-Changer
@@ -173,20 +328,19 @@ jobs:
           if-no-files-found: error
 
   # =========================================================================
-  # 🚀 Publish GitHub Release with all Assets and Checksums
+  # 5. Tag Exact Source Commit & Publish Public GitHub Release (No Overwrites)
   # =========================================================================
   publish-release:
-    name: 🚀 Publish GitHub Release
-    needs: [build-windows, build-macos, build-linux]
+    name: 🚀 Publish Public GitHub Release
+    needs: [determine-version, bump-and-prepare, build-windows, build-macos, build-linux]
+    if: needs.determine-version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: 📥 Check out repository
+      - name: 📥 Check out versioned release commit
         uses: actions/checkout@v4
-
-      - name: 🐍 Set up Python 3.12
-        uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          ref: ${{ needs.bump-and-prepare.outputs.release_sha }}
+          fetch-depth: 0
 
       - name: 📂 Download Windows Binary
         uses: actions/download-artifact@v4
@@ -206,16 +360,6 @@ jobs:
           name: linux-binaries
           path: release_assets/
 
-      - name: 🏷️ Determine Release Tag Name
-        id: vars
-        run: |
-          if [ -n "${{ github.ref_name }}" ] && [[ "${{ github.ref_name }}" == v* ]]; then
-            echo "tag=${{ github.ref_name }}" >> $GITHUB_OUTPUT
-          else
-            TAG=$(python3 -c "import core; print('v' + core.__version__)")
-            echo "tag=$TAG" >> $GITHUB_OUTPUT
-          fi
-
       - name: 🔐 Generate SHA256 Checksums
         run: |
           cd release_assets
@@ -223,21 +367,37 @@ jobs:
           cat SHA256SUMS.txt
           cd ..
 
-      - name: 🎉 Create or Update GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.vars.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: ⚡ DNS Changer Pro ${{ steps.vars.outputs.tag }}
-          draft: true
-          prerelease: false
-          generate_release_notes: true
-          body_path: RELEASE_NOTES.md
-          files: |
-            release_assets/DNS-Changer-Windows.exe
-            release_assets/DNS-Changer-macOS-arm64.zip
-            release_assets/DNS-Changer-Linux-x86_64
-            release_assets/DNS-Changer-Linux.tar.gz
-            release_assets/SHA256SUMS.txt
+      - name: 📝 Prepare Release Notes
+        run: |
+          python3 .github/scripts/release_version.py notes \
+            --version "${{ needs.determine-version.outputs.version }}" \
+            --latest-tag "${{ needs.determine-version.outputs.latest_tag }}" \
+            --output release_body.md
+
+      - name: 🏷️ Create Tag & Publish Public GitHub Release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${{ needs.determine-version.outputs.version }}"
+          TAG="${{ needs.determine-version.outputs.tag }}"
+          RELEASE_SHA="${{ needs.bump-and-prepare.outputs.release_sha }}"
+
+          git fetch origin --tags --force
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::Tag '$TAG' already exists on origin. Refusing to overwrite."
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::Release '$TAG' already exists. Refusing to overwrite."
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" "$RELEASE_SHA" -m "Release $TAG"
+          git push origin "refs/tags/$TAG"
+
+          gh release create "$TAG" release_assets/* \
+            --target "$RELEASE_SHA" \
+            --title "⚡ DNS Changer Pro $TAG" \
+            --notes-file release_body.md
