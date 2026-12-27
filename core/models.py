@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 @dataclass
 class DNSProvider:
     name: str
-    dns1: str
+    dns1: str = ""
     dns2: str = ""
     ipv6_1: str = ""
     ipv6_2: str = ""
@@ -53,6 +53,8 @@ class DNSConfig:
     ips: List[str]
     gateways: List[str]
     doh_enabled: bool = False
+    ipv6_enabled: bool = True
+    is_v6_static: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

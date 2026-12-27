@@ -77,7 +77,11 @@ def run_app():
                 needs_refresh = False
 
             current_dns = dns_configs.get(active_adapter) or network.get_current_dns(active_adapter)
-            provider_name = storage.identify_dns_provider(current_dns.get("servers", []))
+            settings = storage.load_settings()
+            provider_name = storage.identify_dns_provider(
+                current_dns.get("servers", []),
+                ipv6_ips=current_dns.get("ipv6_servers", []),
+            )
             previous_dns = storage.get_previous_dns(active_adapter)
             history_depth = len(storage.get_history_stack(active_adapter))
             active_ip = current_dns.get("ips", [None])[0] if current_dns.get("ips") else None
@@ -91,6 +95,7 @@ def run_app():
                 previous_dns=previous_dns,
                 history_depth=history_depth,
                 active_ip=active_ip,
+                ipv6_mode=settings.ipv6_mode,
             )
 
             # Render Providers Grid

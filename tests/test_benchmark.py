@@ -91,6 +91,21 @@ class TestBenchmark(unittest.TestCase):
             # Fastest_Clean (0% loss, 15ms) -> Slow (0% loss, 80ms) -> Fast_With_Loss (50% loss) -> Dead (timeout)
             self.assertEqual(names, ["Fastest_Clean", "Slow", "Fast_With_Loss", "Dead"])
 
+    @patch("dns.resolver.Resolver")
+    def test_benchmark_ipv6_only_provider(self, mock_resolver_cls):
+        """Verifies benchmark_provider tests ipv6_1/ipv6_2 for IPv6-only profiles."""
+        mock_inst = MagicMock()
+        mock_resolver_cls.return_value = mock_inst
+        mock_inst.resolve.return_value = ["1.1.1.1"]
+
+        res = benchmark.benchmark_provider(
+            {"name": "Custom IPv6", "dns1": "", "dns2": "", "ipv6_1": "2606:4700:4700::1111", "ipv6_2": ""},
+            domain="cloudflare.com",
+            runs=1,
+        )
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["dns1"], "2606:4700:4700::1111")
+
 
 if __name__ == "__main__":
     unittest.main()

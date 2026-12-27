@@ -77,7 +77,7 @@ class DNSBackend(ABC):
     def set_dns(
         self,
         adapter_name: str,
-        dns1: str,
+        dns1: Optional[str] = None,
         dns2: Optional[str] = None,
         ipv6_1: Optional[str] = None,
         ipv6_2: Optional[str] = None,
@@ -87,12 +87,17 @@ class DNSBackend(ABC):
         enable_encrypted: bool = False,
         dry_run: bool = False,
     ) -> Tuple[bool, str]:
-        """Configures DNS servers on the specified adapter."""
+        """Configures IPv4 and/or IPv6 DNS servers on the specified adapter."""
         pass
 
     @abstractmethod
     def clear_dns(self, adapter_name: str, dry_run: bool = False) -> Tuple[bool, str]:
-        """Resets adapter DNS to automatic (DHCP)."""
+        """Resets adapter IPv4 and IPv6 DNS to automatic (DHCP)."""
+        pass
+
+    @abstractmethod
+    def clear_ipv6_dns(self, adapter_name: str, dry_run: bool = False) -> Tuple[bool, str]:
+        """Resets adapter IPv6 DNS to automatic (DHCPv6/RA) without altering IPv4."""
         pass
 
     @abstractmethod

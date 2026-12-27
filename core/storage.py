@@ -5,6 +5,7 @@ favorites pinning, custom profiles, and cross-platform config directories.
 """
 
 import difflib
+import ipaddress
 import json
 import os
 import re
@@ -14,31 +15,11 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from core.models import AppSettings, DNSProvider, is_valid_ip, is_valid_ipv6
+from core.models import AppSettings, DNSProvider, is_valid_ip, is_valid_ipv4, is_valid_ipv6
 
 # Canonical list of all built-in DNS providers with categories, tags, and DoH/DoT metadata
 CANONICAL_PROVIDERS: List[DNSProvider] = [
     # Anti-Sanction & Bypass (Iran)
-    DNSProvider(
-        name="Shecan (178)",
-        dns1="178.22.122.100",
-        dns2="185.51.200.2",
-        doh_url="https://free.shecan.ir/dns-query",
-        category="Anti-Sanction & Bypass",
-        tags=["anti-sanction", "bypass", "iran", "fast"],
-        desc="Popular Iranian sanction-bypass DNS",
-        badge="⚡ Anti-Sanction",
-    ),
-    DNSProvider(
-        name="Shecan (185)",
-        dns1="185.51.200.2",
-        dns2="178.22.122.100",
-        doh_url="https://free.shecan.ir/dns-query",
-        category="Anti-Sanction & Bypass",
-        tags=["anti-sanction", "bypass", "iran"],
-        desc="Alternative Shecan server",
-        badge="⚡ Anti-Sanction",
-    ),
     DNSProvider(
         name="Electro",
         dns1="78.157.42.100",
@@ -206,6 +187,19 @@ CANONICAL_PROVIDERS: List[DNSProvider] = [
         badge="🏢 Oracle Dyn",
     ),
     # Privacy & Security
+    DNSProvider(
+        name="Cloudflare Family (1.1.1.3)",
+        dns1="1.1.1.3",
+        dns2="1.0.0.3",
+        ipv6_1="2606:4700:4700::1113",
+        ipv6_2="2606:4700:4700::1003",
+        doh_url="https://family.cloudflare-dns.com/dns-query",
+        dot_host="family.cloudflare-dns.com",
+        category="Privacy & Security",
+        tags=["privacy", "security", "family", "malware-block"],
+        desc="Blocks malware and adult content",
+        badge="🛡️ Family Filter",
+    ),
     DNSProvider(
         name="Quad9 (Malware Block)",
         dns1="9.9.9.9",
@@ -422,60 +416,116 @@ def save_custom_dns(custom_list: List[Dict[str, Any]]) -> bool:
     return _write_config_raw(cfg)
 
 
+def _build_custom_profile(
+    name: str,
+    dns1: Optional[str] = None,
+    dns2: Optional[str] = None,
+    desc: str = "Custom DNS",
+    ipv6_1: Optional[str] = None,
+    ipv6_2: Optional[str] = None,
+    doh_url: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Validates and normalizes a custom DNS profile supporting IPv4, IPv6, or dual-stack."""
+    clean_name = (name or "").strip()
+    if not clean_name:
+        return None
+
+    v4_1 = (dns1 or "").strip()
+    v4_2 = (dns2 or "").strip()
+    v6_1 = (ipv6_1 or "").strip()
+    v6_2 = (ipv6_2 or "").strip()
+
+    # Allow callers passing IPv6 into dns1/dns2 to be normalized into ipv6_1/ipv6_2
+    if v4_1 and is_valid_ipv6(v4_1):
+        if not v6_1:
+            v6_1 = v4_1
+            v4_1 = ""
+            if v4_2 and is_valid_ipv6(v4_2) and not v6_2:
+                v6_2 = v4_2
+                v4_2 = ""
+        else:
+            return None
+
+    if v4_1 and not is_valid_ipv4(v4_1):
+        return None
+    if v4_2 and not is_valid_ipv4(v4_2):
+        return None
+    if v6_1 and not is_valid_ipv6(v6_1):
+        return None
+    if v6_2 and not is_valid_ipv6(v6_2):
+        return None
+
+    if not v4_1 and not v6_1:
+        return None
+
+    if v6_1:
+        v6_1 = str(ipaddress.IPv6Address(v6_1))
+    if v6_2:
+        v6_2 = str(ipaddress.IPv6Address(v6_2))
+
+    return {
+        "name": clean_name,
+        "dns1": v4_1,
+        "dns2": v4_2,
+        "ipv6_1": v6_1,
+        "ipv6_2": v6_2,
+        "doh_url": (doh_url or "").strip(),
+        "desc": (desc or "Custom DNS").strip() or "Custom DNS",
+        "badge": "⭐ Custom Profile",
+        "category": "Custom",
+        "is_custom": True,
+    }
+
+
 def add_custom_dns(
     name: str,
-    dns1: str,
+    dns1: str = "",
     dns2: Optional[str] = None,
     desc: str = "Custom DNS",
     ipv6_1: Optional[str] = None,
     ipv6_2: Optional[str] = None,
     doh_url: Optional[str] = None,
 ) -> bool:
-    """Adds or updates a custom DNS configuration."""
-    if not is_valid_ip(dns1):
-        return False
-    if dns2 and not is_valid_ip(dns2):
-        return False
-    if ipv6_1 and not is_valid_ipv6(ipv6_1):
-        return False
-    if ipv6_2 and not is_valid_ipv6(ipv6_2):
+    """Adds or updates a custom DNS configuration (IPv4, IPv6, or dual-stack)."""
+    profile = _build_custom_profile(
+        name=name,
+        dns1=dns1,
+        dns2=dns2,
+        desc=desc,
+        ipv6_1=ipv6_1,
+        ipv6_2=ipv6_2,
+        doh_url=doh_url,
+    )
+    if not profile:
         return False
 
     customs = load_custom_dns()
-    customs = [c for c in customs if c["name"].lower() != name.lower()]
-    customs.append({
-        "name": name.strip(),
-        "dns1": dns1.strip(),
-        "dns2": dns2.strip() if dns2 else "",
-        "ipv6_1": ipv6_1.strip() if ipv6_1 else "",
-        "ipv6_2": ipv6_2.strip() if ipv6_2 else "",
-        "doh_url": doh_url.strip() if doh_url else "",
-        "desc": desc.strip(),
-        "badge": "⭐ Custom Profile",
-        "category": "Custom",
-        "is_custom": True,
-    })
+    customs = [c for c in customs if c["name"].lower() != profile["name"].lower()]
+    customs.append(profile)
     return save_custom_dns(customs)
 
 
 def update_custom_dns(
     old_name: str,
     name: str,
-    dns1: str,
+    dns1: str = "",
     dns2: Optional[str] = None,
     desc: str = "Custom DNS",
     ipv6_1: Optional[str] = None,
     ipv6_2: Optional[str] = None,
     doh_url: Optional[str] = None,
 ) -> bool:
-    """Updates an existing custom DNS configuration."""
-    if not is_valid_ip(dns1):
-        return False
-    if dns2 and not is_valid_ip(dns2):
-        return False
-    if ipv6_1 and not is_valid_ipv6(ipv6_1):
-        return False
-    if ipv6_2 and not is_valid_ipv6(ipv6_2):
+    """Updates an existing custom DNS configuration (IPv4, IPv6, or dual-stack)."""
+    profile = _build_custom_profile(
+        name=name,
+        dns1=dns1,
+        dns2=dns2,
+        desc=desc,
+        ipv6_1=ipv6_1,
+        ipv6_2=ipv6_2,
+        doh_url=doh_url,
+    )
+    if not profile:
         return False
 
     customs = load_custom_dns()
@@ -483,18 +533,7 @@ def update_custom_dns(
     new_list = []
     for c in customs:
         if c["name"].lower() == old_name.lower():
-            new_list.append({
-                "name": name.strip(),
-                "dns1": dns1.strip(),
-                "dns2": dns2.strip() if dns2 else "",
-                "ipv6_1": ipv6_1.strip() if ipv6_1 else "",
-                "ipv6_2": ipv6_2.strip() if ipv6_2 else "",
-                "doh_url": doh_url.strip() if doh_url else "",
-                "desc": desc.strip(),
-                "badge": "⭐ Custom Profile",
-                "category": "Custom",
-                "is_custom": True,
-            })
+            new_list.append(profile)
             updated = True
         else:
             new_list.append(c)
@@ -517,7 +556,7 @@ def remove_custom_dns(name: str) -> bool:
 # Favorites & Recents
 # ---------------------------------------------------------------------------
 
-DEFAULT_FAVORITES = ["Shecan (178)", "Electro", "Cloudflare (1.1.1.1)"]
+DEFAULT_FAVORITES = ["Electro", "Cloudflare (1.1.1.1)", "Quad9 (Malware Block)"]
 
 
 def get_favorites() -> List[str]:
@@ -577,14 +616,23 @@ def push_dns_history(adapter_name: str, dns_info: Dict[str, Any]) -> bool:
 
     entry = {
         "servers": list(dns_info.get("servers", [])),
+        "static_servers": list(dns_info.get("static_servers", [])),
         "ipv6_servers": list(dns_info.get("ipv6_servers", [])),
+        "static_ipv6_servers": list(dns_info.get("static_ipv6_servers", [])),
         "is_dhcp": bool(dns_info.get("is_dhcp", True)),
         "is_static": bool(dns_info.get("is_static", False)),
+        "is_v6_static": bool(dns_info.get("is_v6_static", bool(dns_info.get("static_ipv6_servers")))),
         "timestamp": time.time(),
     }
 
     # Don't duplicate if identical to top of stack
-    if stack and stack[-1].get("servers") == entry["servers"] and stack[-1].get("is_dhcp") == entry["is_dhcp"]:
+    if (
+        stack
+        and stack[-1].get("servers") == entry["servers"]
+        and stack[-1].get("ipv6_servers", []) == entry["ipv6_servers"]
+        and stack[-1].get("is_dhcp") == entry["is_dhcp"]
+        and stack[-1].get("is_v6_static", False) == entry["is_v6_static"]
+    ):
         return True
 
     stack.append(entry)
@@ -671,7 +719,7 @@ def get_all_providers(
 
     # 1. Load custom providers
     for c in load_custom_dns():
-        key = (c["dns1"], c.get("dns2", ""))
+        key = (c.get("dns1", ""), c.get("dns2", ""), c.get("ipv6_1", ""), c.get("ipv6_2", ""))
         if key not in seen:
             seen.add(key)
             item = dict(c)
@@ -681,7 +729,7 @@ def get_all_providers(
 
     # 2. Add canonical providers
     for p in CANONICAL_PROVIDERS:
-        key = (p.dns1, p.dns2)
+        key = (p.dns1, p.dns2, p.ipv6_1, p.ipv6_2)
         if key not in seen:
             seen.add(key)
             all_items.append(p.to_dict())
@@ -756,45 +804,80 @@ def get_providers_by_category(category_or_tag: str) -> List[Dict[str, Any]]:
 # Matching & Search
 # ---------------------------------------------------------------------------
 
+def _normalize_ipv6_list(ips: Optional[List[str]]) -> List[str]:
+    """Normalizes valid IPv6 strings to compressed canonical form."""
+    out: List[str] = []
+    for raw in ips or []:
+        token = (raw or "").strip()
+        if token and is_valid_ipv6(token):
+            out.append(str(ipaddress.IPv6Address(token)))
+    return out
+
+
 def match_dns_provider_details(
     dns_ips: List[str],
     providers: Optional[List[Dict[str, Any]]] = None,
+    ipv6_ips: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
-    Given active DNS IPs, finds the matching provider and returns full details including preset index.
+    Given active IPv4 (and optional IPv6) DNS IPs, finds the matching provider and returns
+    full details including preset index.
     Accurately recognizes Iranian private-IP DNS (10.202.10.202, 172.29.2.100, etc.).
     """
-    if not dns_ips:
-        return None
-
     if providers is None:
         providers = get_all_providers(pin_favorites=False)
 
-    primary_ip = dns_ips[0].strip()
-    secondary_ip = dns_ips[1].strip() if len(dns_ips) > 1 else None
+    if dns_ips:
+        primary_ip = dns_ips[0].strip()
+        secondary_ip = dns_ips[1].strip() if len(dns_ips) > 1 else None
 
-    # 1. Exact match (both primary & secondary)
-    for i, p in enumerate(providers, 1):
-        p_d1 = p["dns1"].strip()
-        p_d2 = p.get("dns2", "").strip()
-        if secondary_ip and p_d2 and primary_ip == p_d1 and secondary_ip == p_d2:
-            res = dict(p)
-            res["index"] = i
-            return res
+        # 1. Exact IPv4 match (both primary & secondary)
+        for i, p in enumerate(providers, 1):
+            p_d1 = p.get("dns1", "").strip()
+            p_d2 = p.get("dns2", "").strip()
+            if p_d1 and secondary_ip and p_d2 and primary_ip == p_d1 and secondary_ip == p_d2:
+                res = dict(p)
+                res["index"] = i
+                return res
 
-    # 2. Match primary DNS
-    for i, p in enumerate(providers, 1):
-        if primary_ip == p["dns1"].strip():
-            res = dict(p)
-            res["index"] = i
-            return res
+        # 2. Match primary IPv4 DNS
+        for i, p in enumerate(providers, 1):
+            p_d1 = p.get("dns1", "").strip()
+            if p_d1 and primary_ip == p_d1:
+                res = dict(p)
+                res["index"] = i
+                return res
+
+    # 3. Fallback to IPv6 match (e.g. IPv6-only or IPv6-matched profile)
+    norm_v6 = _normalize_ipv6_list(ipv6_ips)
+    if norm_v6:
+        v6_1 = norm_v6[0]
+        v6_2 = norm_v6[1] if len(norm_v6) > 1 else None
+
+        for i, p in enumerate(providers, 1):
+            p_v6_1 = str(ipaddress.IPv6Address(p["ipv6_1"])) if p.get("ipv6_1") and is_valid_ipv6(p["ipv6_1"]) else ""
+            p_v6_2 = str(ipaddress.IPv6Address(p["ipv6_2"])) if p.get("ipv6_2") and is_valid_ipv6(p["ipv6_2"]) else ""
+            if p_v6_1 and v6_2 and p_v6_2 and v6_1 == p_v6_1 and v6_2 == p_v6_2:
+                res = dict(p)
+                res["index"] = i
+                return res
+
+        for i, p in enumerate(providers, 1):
+            p_v6_1 = str(ipaddress.IPv6Address(p["ipv6_1"])) if p.get("ipv6_1") and is_valid_ipv6(p["ipv6_1"]) else ""
+            if p_v6_1 and v6_1 == p_v6_1:
+                res = dict(p)
+                res["index"] = i
+                return res
 
     return None
 
 
-def identify_dns_provider(dns_ips: List[str]) -> Optional[str]:
+def identify_dns_provider(
+    dns_ips: List[str],
+    ipv6_ips: Optional[List[str]] = None,
+) -> Optional[str]:
     """Given active DNS IPs, returns matching provider name if known."""
-    details = match_dns_provider_details(dns_ips)
+    details = match_dns_provider_details(dns_ips, ipv6_ips=ipv6_ips)
     return details["name"] if details else None
 
 
@@ -823,21 +906,25 @@ def find_provider_by_query(
             return providers[idx - 1]
         return None
 
-    # Case 2: Custom IP format (IPv4 or IPv6)
+    # Case 2: Custom IP format (IPv4, IPv6, or mixed dual-stack)
     # Check if query contains IP tokens (split by comma, space, semicolon)
     raw_tokens = [t.strip() for t in re.split(r"[,;\s]+", q) if t.strip()]
     if raw_tokens and any("." in t or ":" in t for t in raw_tokens):
         # Every token must be a valid IP address
         if all(is_valid_ip(t) for t in raw_tokens):
-            dns1 = raw_tokens[0]
-            dns2 = raw_tokens[1] if len(raw_tokens) > 1 else ""
-            is_v6 = is_valid_ipv6(dns1)
+            v4_tokens = [t for t in raw_tokens if is_valid_ipv4(t)]
+            v6_tokens = [str(ipaddress.IPv6Address(t)) for t in raw_tokens if is_valid_ipv6(t)]
+            dns1 = v4_tokens[0] if v4_tokens else ""
+            dns2 = v4_tokens[1] if len(v4_tokens) > 1 else ""
+            ipv6_1 = v6_tokens[0] if v6_tokens else ""
+            ipv6_2 = v6_tokens[1] if len(v6_tokens) > 1 else ""
+            label_ip = dns1 or ipv6_1
             return {
-                "name": f"Custom ({dns1})",
+                "name": f"Custom ({label_ip})",
                 "dns1": dns1,
                 "dns2": dns2,
-                "ipv6_1": dns1 if is_v6 else "",
-                "ipv6_2": dns2 if is_v6 and dns2 else "",
+                "ipv6_1": ipv6_1,
+                "ipv6_2": ipv6_2,
                 "desc": "User-specified custom DNS",
                 "badge": "⚡ CLI Custom",
                 "category": "Custom",
@@ -942,7 +1029,7 @@ def import_profiles(filepath: str, merge: bool = True) -> Tuple[bool, str]:
 
             if not name:
                 return False, f"Profile at index {idx} has an empty name."
-            if not is_valid_ip(dns1):
+            if dns1 and not is_valid_ip(dns1):
                 return False, f"Profile '{name}' has invalid primary DNS IP: {dns1}"
             if dns2 and not is_valid_ip(dns2):
                 return False, f"Profile '{name}' has invalid secondary DNS IP: {dns2}"
@@ -951,18 +1038,19 @@ def import_profiles(filepath: str, merge: bool = True) -> Tuple[bool, str]:
             if ipv6_2 and not is_valid_ipv6(ipv6_2):
                 return False, f"Profile '{name}' has invalid IPv6 secondary IP: {ipv6_2}"
 
-            validated_customs.append({
-                "name": name,
-                "dns1": dns1,
-                "dns2": dns2,
-                "ipv6_1": ipv6_1,
-                "ipv6_2": ipv6_2,
-                "doh_url": str(item.get("doh_url", "")).strip(),
-                "desc": str(item.get("desc", "Custom DNS")).strip(),
-                "badge": "⭐ Custom Profile",
-                "category": "Custom",
-                "is_custom": True,
-            })
+            profile = _build_custom_profile(
+                name=name,
+                dns1=dns1,
+                dns2=dns2,
+                desc=str(item.get("desc", "Custom DNS")).strip(),
+                ipv6_1=ipv6_1,
+                ipv6_2=ipv6_2,
+                doh_url=str(item.get("doh_url", "")).strip(),
+            )
+            if not profile:
+                return False, f"Profile '{name}' must provide at least one valid IPv4 or IPv6 DNS IP."
+
+            validated_customs.append(profile)
 
         existing_customs = load_custom_dns() if merge else []
         seen_names = {c["name"].lower() for c in validated_customs}

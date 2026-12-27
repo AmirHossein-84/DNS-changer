@@ -138,7 +138,7 @@ def has_ipv6_enabled(adapter_name: str) -> bool:
 
 def set_dns(
     adapter_name: str,
-    dns1: str,
+    dns1: Optional[str] = None,
     dns2: Optional[str] = None,
     ipv6_1: Optional[str] = None,
     ipv6_2: Optional[str] = None,
@@ -148,7 +148,7 @@ def set_dns(
     enable_encrypted: bool = False,
     dry_run: bool = False,
 ) -> Tuple[bool, str]:
-    """Configures DNS servers on the specified adapter."""
+    """Configures IPv4 and/or IPv6 DNS servers on the specified adapter."""
     return get_active_backend().set_dns(
         adapter_name=adapter_name,
         dns1=dns1,
@@ -169,60 +169,79 @@ def set_dns_v6(
     ipv6_2: Optional[str] = None,
     dry_run: bool = False,
 ) -> Tuple[bool, str]:
-    """Configures static IPv6 DNS servers for an adapter."""
-    backend = get_active_backend()
-    if isinstance(backend, WindowsDNSBackend):
-        cmd = [
-            "netsh", "interface", "ipv6", "set", "dnsservers",
-            f"name={adapter_name}", "source=static", f"address={ipv6_1}",
-            "register=primary", "validate=no",
-        ]
-        res = backend._run_cmd(cmd, dry_run=dry_run)
-        if res.returncode != 0:
-            return False, res.stderr or res.stdout
-        if ipv6_2:
-            backend._run_cmd([
-                "netsh", "interface", "ipv6", "add", "dnsservers",
-                f"name={adapter_name}", f"address={ipv6_2}", "index=2", "validate=no",
-            ], dry_run=dry_run)
-        return True, "IPv6 DNS configured successfully."
-    elif isinstance(backend, LinuxDNSBackend):
-        v6_str = f"{ipv6_1} {ipv6_2}" if ipv6_2 else ipv6_1
-        target_spec, _ = backend._resolve_connection_target(adapter_name)
-        res = backend._run_nmcli(["con", "mod"] + target_spec + ["ipv6.dns", v6_str, "ipv6.ignore-auto-dns", "yes"], dry_run=dry_run)
-        if res.returncode != 0:
-            return False, res.stderr or res.stdout
-        backend._run_nmcli(["con", "up"] + target_spec, dry_run=dry_run)
-        return True, "IPv6 DNS configured successfully."
-    else:
-        cmd = ["networksetup", "-setv6dnsservers", adapter_name, ipv6_1]
-        if ipv6_2:
-            cmd.append(ipv6_2)
-        res = backend._run_cmd(cmd, dry_run=dry_run)
-        return res.returncode == 0, res.stderr or res.stdout
+    """Configures static IPv6 DNS servers for an adapter without altering IPv4."""
+    return set_dns(
+        adapter_name=adapter_name,
+        dns1=None,
+        ipv6_1=ipv6_1,
+        ipv6_2=ipv6_2,
+        dry_run=dry_run,
+    )
 
 
 def clear_dns(adapter_name: str, dry_run: bool = False) -> Tuple[bool, str]:
-    """Resets adapter DNS back to automatic (DHCP)."""
+    """Resets adapter IPv4 and IPv6 DNS back to automatic (DHCP)."""
     return get_active_backend().clear_dns(adapter_name, dry_run=dry_run)
 
 
 def clear_dns_v6(adapter_name: str, dry_run: bool = False) -> Tuple[bool, str]:
-    """Resets IPv6 DNS to automatic (DHCP)."""
-    backend = get_active_backend()
-    if isinstance(backend, WindowsDNSBackend):
-        res = backend._run_cmd([
-            "netsh", "interface", "ipv6", "set", "dnsservers",
-            f"name={adapter_name}", "source=dhcp",
-        ], dry_run=dry_run)
-        return res.returncode == 0, res.stderr or res.stdout
-    elif isinstance(backend, LinuxDNSBackend):
-        target_spec, _ = backend._resolve_connection_target(adapter_name)
-        res = backend._run_nmcli(["con", "mod"] + target_spec + ["ipv6.dns", "", "ipv6.ignore-auto-dns", "no"], dry_run=dry_run)
-        return res.returncode == 0, res.stderr or res.stdout
+    """Resets IPv6 DNS to automatic (DHCPv6/RA) without altering IPv4."""
+    return get_active_backend().clear_ipv6_dns(adapter_name, dry_run=dry_run)
+
+
+def restore_dns_state(
+    adapter_name: str,
+    previous_dns: Dict[str, Any],
+    dry_run: bool = False,
+) -> Tuple[bool, str]:
+    """
+    Restores a previously recorded DNS state (IPv4 and/or IPv6, DHCP or static).
+    Shared by Undo and Safe Rollback.
+    """
+    was_v4_dhcp = bool(previous_dns.get("is_dhcp", True))
+    v4_servers = list(previous_dns.get("static_servers") or ([] if was_v4_dhcp else previous_dns.get("servers", [])))
+
+    if "static_ipv6_servers" in previous_dns or "is_v6_static" in previous_dns:
+        v6_was_static = bool(previous_dns.get("is_v6_static", bool(previous_dns.get("static_ipv6_servers"))))
+        v6_servers = list(previous_dns.get("static_ipv6_servers", [])) if v6_was_static else []
     else:
-        res = backend._run_cmd(["networksetup", "-setv6dnsservers", adapter_name, "empty"], dry_run=dry_run)
-        return res.returncode == 0, res.stderr or res.stdout
+        v6_servers = list(previous_dns.get("ipv6_servers", [])) if not was_v4_dhcp else []
+
+    if not v4_servers and not v6_servers:
+        return clear_dns(adapter_name, dry_run=dry_run)
+
+    if v4_servers and v6_servers:
+        return set_dns(
+            adapter_name=adapter_name,
+            dns1=v4_servers[0],
+            dns2=v4_servers[1] if len(v4_servers) > 1 else None,
+            ipv6_1=v6_servers[0],
+            ipv6_2=v6_servers[1] if len(v6_servers) > 1 else None,
+            ipv6_mode="dual_stack",
+            dry_run=dry_run,
+        )
+
+    if v4_servers and not v6_servers:
+        return set_dns(
+            adapter_name=adapter_name,
+            dns1=v4_servers[0],
+            dns2=v4_servers[1] if len(v4_servers) > 1 else None,
+            ipv6_1=None,
+            ipv6_mode="clear_on_ipv4_only",
+            dry_run=dry_run,
+        )
+
+    # IPv4 was DHCP while IPv6 was static
+    ok_clr, msg_clr = clear_dns(adapter_name, dry_run=dry_run)
+    if not ok_clr:
+        return False, msg_clr
+    return set_dns(
+        adapter_name=adapter_name,
+        dns1=None,
+        ipv6_1=v6_servers[0],
+        ipv6_2=v6_servers[1] if len(v6_servers) > 1 else None,
+        dry_run=dry_run,
+    )
 
 
 def flush_dns_cache(dry_run: bool = False) -> Tuple[bool, str]:
@@ -244,7 +263,7 @@ def verify_dns_connectivity(
     Returns (ok, latency_ms, detail).
     Lazy-imports dnspython to preserve cold-start speed.
     """
-    valid_targets = [ip for ip in dns_ips if ip and ip != "0.0.0.0"]
+    valid_targets = [ip.strip() for ip in dns_ips if ip and ip.strip() not in ("0.0.0.0", "::")]
     if not valid_targets:
         return False, None, "No valid DNS IP addresses provided for verification."
 
@@ -279,7 +298,7 @@ def verify_dns_connectivity(
 
 def apply_dns_safe(
     adapter_name: str,
-    dns1: str,
+    dns1: Optional[str] = None,
     dns2: Optional[str] = None,
     ipv6_1: Optional[str] = None,
     ipv6_2: Optional[str] = None,
@@ -290,8 +309,10 @@ def apply_dns_safe(
 ) -> Tuple[bool, str, bool]:
     """
     Dead-Man's Switch / Safe Rollback:
-    1. Applies new DNS configuration.
+    1. Applies new IPv4 and/or IPv6 DNS configuration.
     2. If verify=True, verifies direct DNS resolution on UDP port 53.
+       For dual-stack, verifies IPv4 so IPv4-only networks do not roll back valid profiles.
+       For IPv6-only, verifies IPv6 DNS directly.
     3. If verification fails and previous_dns is provided, automatically rolls back
        to the previous state (DHCP or static IPv4+IPv6) and flushes cache.
     Returns: (success: bool, message: str, rolled_back: bool)
@@ -313,30 +334,21 @@ def apply_dns_safe(
         return True, msg, False
 
     # 2. Verify connectivity
-    check_ips = [dns1] + ([dns2] if dns2 else [])
+    v4_targets = [ip for ip in (dns1, dns2) if ip and ip.strip()]
+    v6_targets = [ip for ip in (ipv6_1, ipv6_2) if ip and ip.strip()]
+    check_ips = v4_targets if v4_targets else v6_targets
     verified, latency_ms, detail = verify_dns_connectivity(check_ips)
 
     if verified:
         return True, f"{msg} (Verified in {latency_ms}ms)", False
 
     # 3. Verification failed: attempt safe rollback if previous state available
+    target_label = dns1 or ipv6_1 or "selected DNS"
     if previous_dns:
-        was_dhcp = previous_dns.get("is_dhcp", True)
-        prev_servers = previous_dns.get("servers", [])
-        prev_v6 = previous_dns.get("ipv6_servers", [])
-
-        if was_dhcp or not prev_servers:
-            clear_dns(adapter_name)
-        else:
-            p_d1 = prev_servers[0]
-            p_d2 = prev_servers[1] if len(prev_servers) > 1 else None
-            p_v6_1 = prev_v6[0] if prev_v6 else None
-            p_v6_2 = prev_v6[1] if len(prev_v6) > 1 else None
-            set_dns(adapter_name, p_d1, p_d2, p_v6_1, p_v6_2)
-
+        restore_dns_state(adapter_name, previous_dns)
         flush_dns_cache()
         rollback_msg = (
-            f"New DNS ({dns1}) failed connectivity check ({detail}) — "
+            f"New DNS ({target_label}) failed connectivity check ({detail}) — "
             "automatically rolled back to previous DNS settings."
         )
         return False, rollback_msg, True

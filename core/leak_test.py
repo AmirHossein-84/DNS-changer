@@ -9,6 +9,7 @@ import string
 from typing import Any, Dict, List, Optional
 
 from core.models import is_valid_ipv4
+from core.storage import match_dns_provider_details
 
 
 def generate_random_subdomain(length: int = 16) -> str:
@@ -64,11 +65,13 @@ def run_dns_leak_audit(
         "warnings": [],
     }
 
+    target_nameservers = [ip for ip in (configured_dns or []) if ip] or [ip for ip in (ipv6_dns or []) if ip]
+
     # 1. Test standard resolution responsiveness
     try:
         res = dns.resolver.Resolver(configure=False)
-        if configured_dns:
-            res.nameservers = [ip for ip in configured_dns if ip]
+        if target_nameservers:
+            res.nameservers = target_nameservers
         else:
             res = dns.resolver.Resolver(configure=True)
         res.timeout = 2.0
@@ -111,10 +114,10 @@ def run_dns_leak_audit(
     except Exception:
         pass
 
-    if configured_dns:
+    if target_nameservers:
         try:
             cfg_res = dns.resolver.Resolver(configure=False)
-            cfg_res.nameservers = [ip for ip in configured_dns if ip]
+            cfg_res.nameservers = target_nameservers
             cfg_res.timeout = 2.0
             cfg_res.lifetime = 2.0
             report["configured_resolver_egress"] = query_egress(cfg_res)
@@ -124,7 +127,7 @@ def run_dns_leak_audit(
     # Compare egress resolvers if both resolved
     sys_egress = report["system_resolver_egress"]
     cfg_egress = report["configured_resolver_egress"]
-    if sys_egress and cfg_egress and configured_dns:
+    if sys_egress and cfg_egress and target_nameservers:
         # Check /24 subnet match
         sys_prefix = ".".join(sys_egress.split(".")[:3])
         cfg_prefix = ".".join(cfg_egress.split(".")[:3])
@@ -135,21 +138,24 @@ def run_dns_leak_audit(
                 "— possible IPv6 leak, VPN override, or browser/system stub override."
             )
 
-    # 3. IPv6 Leak Check
+    # 3. IPv6 Leak Check (only warn if IPv6 DNS does not match the configured IPv4 provider)
     if configured_dns and ipv6_dns:
-        # If static IPv4 is set, but IPv6 DNS has entries that might route around it
-        report["ipv6_leak_risk"] = True
-        report["warnings"].append(
-            f"IPv6 DNS servers active ({', '.join(ipv6_dns)}) while static IPv4 is set "
-            "— queries may bypass IPv4 DNS via IPv6."
-        )
+        v4_match = match_dns_provider_details(configured_dns)
+        v6_match = match_dns_provider_details([], ipv6_ips=ipv6_dns)
+        same_provider = bool(v4_match and v6_match and v4_match["name"] == v6_match["name"])
+        if not same_provider:
+            report["ipv6_leak_risk"] = True
+            report["warnings"].append(
+                f"IPv6 DNS servers active ({', '.join(ipv6_dns)}) differ from configured IPv4 DNS "
+                "— queries may bypass IPv4 DNS via IPv6."
+            )
 
     # 4. NXDOMAIN Hijack Test
     bogus_domain = generate_random_subdomain()
     try:
         res_nx = dns.resolver.Resolver(configure=False)
-        if configured_dns:
-            res_nx.nameservers = [ip for ip in configured_dns if ip]
+        if target_nameservers:
+            res_nx.nameservers = target_nameservers
         else:
             res_nx = dns.resolver.Resolver(configure=True)
         res_nx.timeout = 2.0
@@ -190,8 +196,8 @@ def run_dns_leak_audit(
     for check in known_checks:
         try:
             res_tamper = dns.resolver.Resolver(configure=False)
-            if configured_dns:
-                res_tamper.nameservers = [ip for ip in configured_dns if ip]
+            if target_nameservers:
+                res_tamper.nameservers = target_nameservers
             else:
                 res_tamper = dns.resolver.Resolver(configure=True)
             res_tamper.timeout = 2.0

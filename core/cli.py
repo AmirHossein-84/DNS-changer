@@ -32,7 +32,23 @@ def create_parser() -> argparse.ArgumentParser:
         "--set",
         "-s",
         metavar="TARGET",
-        help="Apply DNS by preset number (e.g. 1), name (e.g. 'shecan', 'electro'), or IP ('1.1.1.1,1.0.0.1')",
+        help="Apply DNS by preset number (e.g. 1), name (e.g. 'cloudflare', 'electro'), or IPv4/IPv6 ('1.1.1.1,1.0.0.1')",
+    )
+    parser.add_argument(
+        "--ipv6",
+        metavar="TARGET",
+        help="Apply IPv6 DNS by preset name or IPv6 address(es) (standalone or combined with --set)",
+    )
+    parser.add_argument(
+        "--clear-ipv6",
+        action="store_true",
+        help="Reset IPv6 DNS back to Automatic (DHCPv6/RA) without altering IPv4",
+    )
+    parser.add_argument(
+        "--ipv6-mode",
+        choices=["dual_stack", "clear_on_ipv4_only", "preserve"],
+        default=None,
+        help="Override IPv6 policy when applying DNS (dual_stack, clear_on_ipv4_only, preserve)",
     )
     parser.add_argument(
         "--auto-best",
@@ -247,11 +263,19 @@ def handle_cli(args: Optional[List[str]] = None) -> bool:
             print(json.dumps([p for p in providers], indent=2))
         else:
             from ui import display
-            display.print_quick_dns_grid(providers)
+            display.print_quick_dns_grid(providers, favorites=storage.get_favorites())
         sys.exit(0)
 
     # Check privilege requirement for mutating operations when not dry-run
-    mutating = parsed.set or parsed.auto_best or parsed.clear or parsed.undo or parsed.flush
+    mutating = (
+        parsed.set
+        or parsed.ipv6
+        or parsed.clear_ipv6
+        or parsed.auto_best
+        or parsed.clear
+        or parsed.undo
+        or parsed.flush
+    )
     if mutating and not parsed.dry_run:
         if not network.IS_LINUX and not network.is_admin():
             if not network.elevate_privileges():
@@ -273,7 +297,7 @@ def handle_cli(args: Optional[List[str]] = None) -> bool:
                 console.print(f"[bold green]✔ {msg}[/bold green]")
             else:
                 console.print(f"[bold red]❌ {msg}[/bold red]")
-        if not (parsed.set or parsed.auto_best or parsed.clear or parsed.undo):
+        if not (parsed.set or parsed.ipv6 or parsed.clear_ipv6 or parsed.auto_best or parsed.clear or parsed.undo):
             sys.exit(0 if ok else 1)
 
     # Adapter discovery and validation (Bug #33)
@@ -311,8 +335,16 @@ def handle_cli(args: Optional[List[str]] = None) -> bool:
             console.print(f"[bold red]❌ Error: {err_msg}[/bold red]")
         sys.exit(1)
 
-    # Determine safe rollback flag
+    # Determine safe rollback flag and effective IPv6 policy
     do_safe = settings.safe_rollback if parsed.safe is None else parsed.safe
+    effective_ipv6_mode = parsed.ipv6_mode or settings.ipv6_mode
+
+    def _target_all_adapter_names() -> List[str]:
+        return [
+            a["name"]
+            for a in adapters
+            if a.get("state") == "Connected" and not (parsed.exclude_vpn and a.get("type") == "VPN")
+        ]
 
     # 6. Benchmark
     if parsed.benchmark:
@@ -357,7 +389,7 @@ def handle_cli(args: Optional[List[str]] = None) -> bool:
 
     # 8. Undo DNS configuration
     if parsed.undo:
-        prev_dns = storage.pop_dns_history(target_adapter)
+        prev_dns = storage.get_previous_dns(target_adapter) if parsed.dry_run else storage.pop_dns_history(target_adapter)
         if not prev_dns:
             err_msg = f"No previous DNS history recorded for adapter '{target_adapter}'."
             if parsed.json:
@@ -366,25 +398,7 @@ def handle_cli(args: Optional[List[str]] = None) -> bool:
                 console.print(f"[bold red]❌ {err_msg}[/bold red]")
             sys.exit(1)
 
-        was_dhcp = prev_dns.get("is_dhcp", True)
-        prev_servers = prev_dns.get("servers", [])
-        prev_v6 = prev_dns.get("ipv6_servers", [])
-
-        if was_dhcp or not prev_servers:
-            ok, msg = network.clear_dns(target_adapter, dry_run=parsed.dry_run)
-        else:
-            p_d1 = prev_servers[0]
-            p_d2 = prev_servers[1] if len(prev_servers) > 1 else None
-            p_v6_1 = prev_v6[0] if prev_v6 else None
-            p_v6_2 = prev_v6[1] if len(prev_v6) > 1 else None
-            ok, msg = network.set_dns(
-                target_adapter,
-                p_d1,
-                p_d2,
-                p_v6_1,
-                p_v6_2,
-                dry_run=parsed.dry_run,
-            )
+        ok, msg = network.restore_dns_state(target_adapter, prev_dns, dry_run=parsed.dry_run)
 
         if parsed.json:
             print(json.dumps({"success": ok, "message": msg, "restored_state": prev_dns}))
@@ -395,14 +409,15 @@ def handle_cli(args: Optional[List[str]] = None) -> bool:
                 console.print(f"[bold red]❌ Failed to restore previous DNS: {msg}[/bold red]")
         sys.exit(0 if ok else 1)
 
-    # 9. Clear / Reset to DHCP
+    # 9. Clear / Reset to DHCP (or IPv6-only reset)
     if parsed.clear:
         if parsed.all_adapters:
-            target_names = [a["name"] for a in adapters if a.get("state") == "Connected"]
+            target_names = _target_all_adapter_names()
             results = []
             for name in target_names:
                 cur_dns = dns_configs.get(name) or network.get_current_dns(name)
-                storage.push_dns_history(name, cur_dns)
+                if not parsed.dry_run:
+                    storage.push_dns_history(name, cur_dns)
                 ok, msg = network.clear_dns(name, dry_run=parsed.dry_run)
                 results.append({"adapter": name, "success": ok, "message": msg})
             if parsed.json:
@@ -414,13 +429,45 @@ def handle_cli(args: Optional[List[str]] = None) -> bool:
             sys.exit(0)
         else:
             cur_dns = dns_configs.get(target_adapter) or network.get_current_dns(target_adapter)
-            storage.push_dns_history(target_adapter, cur_dns)
+            if not parsed.dry_run:
+                storage.push_dns_history(target_adapter, cur_dns)
             ok, msg = network.clear_dns(target_adapter, dry_run=parsed.dry_run)
             if parsed.json:
                 print(json.dumps({"success": ok, "message": msg, "adapter": target_adapter}))
             else:
                 if ok:
                     console.print(f"[bold green]✔ DNS reset to Automatic (DHCP) for '{target_adapter}' & cache flushed.[/bold green]")
+                else:
+                    console.print(f"[bold red]❌ {msg}[/bold red]")
+            sys.exit(0 if ok else 1)
+
+    if parsed.clear_ipv6:
+        if parsed.all_adapters:
+            target_names = _target_all_adapter_names()
+            results = []
+            for name in target_names:
+                cur_dns = dns_configs.get(name) or network.get_current_dns(name)
+                if not parsed.dry_run:
+                    storage.push_dns_history(name, cur_dns)
+                ok, msg = network.clear_dns_v6(name, dry_run=parsed.dry_run)
+                results.append({"adapter": name, "success": ok, "message": msg})
+            if parsed.json:
+                print(json.dumps(results, indent=2))
+            else:
+                for r in results:
+                    status_str = "[bold green]✔[/bold green]" if r["success"] else "[bold red]❌[/bold red]"
+                    console.print(f"{status_str} {r['adapter']}: {r['message']}")
+            sys.exit(0 if all(r["success"] for r in results) else 1)
+        else:
+            cur_dns = dns_configs.get(target_adapter) or network.get_current_dns(target_adapter)
+            if not parsed.dry_run:
+                storage.push_dns_history(target_adapter, cur_dns)
+            ok, msg = network.clear_dns_v6(target_adapter, dry_run=parsed.dry_run)
+            if parsed.json:
+                print(json.dumps({"success": ok, "message": msg, "adapter": target_adapter}))
+            else:
+                if ok:
+                    console.print(f"[bold green]✔ {msg}[/bold green]")
                 else:
                     console.print(f"[bold red]❌ {msg}[/bold red]")
             sys.exit(0 if ok else 1)
@@ -445,15 +492,17 @@ def handle_cli(args: Optional[List[str]] = None) -> bool:
         target_provider = fastest["provider"]
 
         cur_dns = dns_configs.get(target_adapter) or network.get_current_dns(target_adapter)
-        storage.push_dns_history(target_adapter, cur_dns)
-        storage.record_recent_provider(target_provider["name"])
+        if not parsed.dry_run:
+            storage.push_dns_history(target_adapter, cur_dns)
+            storage.record_recent_provider(target_provider["name"])
 
         ok, msg, rolled_back = network.apply_dns_safe(
             adapter_name=target_adapter,
-            dns1=target_provider["dns1"],
-            dns2=target_provider.get("dns2"),
-            ipv6_1=target_provider.get("ipv6_1"),
-            ipv6_2=target_provider.get("ipv6_2"),
+            dns1=target_provider.get("dns1") or None,
+            dns2=target_provider.get("dns2") or None,
+            ipv6_1=target_provider.get("ipv6_1") or None,
+            ipv6_2=target_provider.get("ipv6_2") or None,
+            ipv6_mode=effective_ipv6_mode,
             previous_dns=cur_dns,
             verify=do_safe,
             dry_run=parsed.dry_run,
@@ -483,80 +532,125 @@ def handle_cli(args: Optional[List[str]] = None) -> bool:
         if not parsed.leak_test:
             sys.exit(0 if ok else 1)
 
-    # 11. Set Specific DNS
-    if parsed.set:
+    # 11. Set Specific DNS (--set and/or --ipv6)
+    if parsed.set or parsed.ipv6:
         all_provs = storage.get_all_providers()
-        target_prov = storage.find_provider_by_query(parsed.set, all_provs)
-        if not target_prov:
-            err_msg = f"Could not find any DNS preset or valid IP matching '{parsed.set}'."
-            if parsed.json:
-                print(json.dumps({"success": False, "error": err_msg}))
-            else:
-                console.print(f"[bold red]❌ Error: {err_msg}[/bold red]")
-            sys.exit(1)
+        target_prov: Optional[Dict[str, Any]] = None
+        v6_override_prov: Optional[Dict[str, Any]] = None
+
+        if parsed.set:
+            target_prov = storage.find_provider_by_query(parsed.set, all_provs)
+            if not target_prov:
+                err_msg = f"Could not find any DNS preset or valid IP matching '{parsed.set}'."
+                if parsed.json:
+                    print(json.dumps({"success": False, "error": err_msg}))
+                else:
+                    console.print(f"[bold red]❌ Error: {err_msg}[/bold red]")
+                sys.exit(1)
+
+        if parsed.ipv6:
+            v6_override_prov = storage.find_provider_by_query(parsed.ipv6, all_provs)
+            if not v6_override_prov or not v6_override_prov.get("ipv6_1"):
+                err_msg = (
+                    f"Provider '{v6_override_prov['name']}' has no IPv6 DNS addresses configured."
+                    if v6_override_prov
+                    else f"Could not find any IPv6 DNS preset or valid IPv6 address matching '{parsed.ipv6}'."
+                )
+                if parsed.json:
+                    print(json.dumps({"success": False, "error": err_msg}))
+                else:
+                    console.print(f"[bold red]❌ Error: {err_msg}[/bold red]")
+                sys.exit(1)
+
+        if target_prov:
+            apply_name = target_prov["name"]
+            dns1 = target_prov.get("dns1") or None
+            dns2 = target_prov.get("dns2") or None
+            ipv6_1 = (v6_override_prov.get("ipv6_1") if v6_override_prov else target_prov.get("ipv6_1")) or None
+            ipv6_2 = (v6_override_prov.get("ipv6_2") if v6_override_prov else target_prov.get("ipv6_2")) or None
+            doh_url = target_prov.get("doh_url")
+            dot_host = target_prov.get("dot_host")
+            apply_v6_mode = effective_ipv6_mode
+        else:
+            assert v6_override_prov is not None
+            apply_name = v6_override_prov["name"]
+            dns1 = None
+            dns2 = None
+            ipv6_1 = v6_override_prov.get("ipv6_1") or None
+            ipv6_2 = v6_override_prov.get("ipv6_2") or None
+            doh_url = v6_override_prov.get("doh_url")
+            dot_host = v6_override_prov.get("dot_host")
+            apply_v6_mode = "dual_stack"
 
         if parsed.all_adapters:
-            target_names = [a["name"] for a in adapters if a.get("state") == "Connected"]
+            target_names = _target_all_adapter_names()
             results = []
             for name in target_names:
                 cur_dns = dns_configs.get(name) or network.get_current_dns(name)
-                storage.push_dns_history(name, cur_dns)
+                if not parsed.dry_run:
+                    storage.push_dns_history(name, cur_dns)
                 ok, msg, rolled_back = network.apply_dns_safe(
                     adapter_name=name,
-                    dns1=target_prov["dns1"],
-                    dns2=target_prov.get("dns2"),
-                    ipv6_1=target_prov.get("ipv6_1"),
-                    ipv6_2=target_prov.get("ipv6_2"),
+                    dns1=dns1,
+                    dns2=dns2,
+                    ipv6_1=ipv6_1,
+                    ipv6_2=ipv6_2,
+                    ipv6_mode=apply_v6_mode,
                     previous_dns=cur_dns,
                     verify=do_safe,
                     dry_run=parsed.dry_run,
                     enable_encrypted=parsed.doh,
-                    doh_url=target_prov.get("doh_url"),
-                    dot_host=target_prov.get("dot_host"),
+                    doh_url=doh_url,
+                    dot_host=dot_host,
                 )
                 results.append({"adapter": name, "success": ok, "message": msg, "rolled_back": rolled_back})
-            storage.record_recent_provider(target_prov["name"])
+            if not parsed.dry_run:
+                storage.record_recent_provider(apply_name)
             if parsed.json:
                 print(json.dumps(results, indent=2))
             else:
                 for r in results:
                     st_icon = "[bold green]✔[/bold green]" if r["success"] else "[bold red]❌[/bold red]"
                     console.print(f"{st_icon} {r['adapter']}: {r['message']}")
+            ok = all(r["success"] for r in results)
         else:
             cur_dns = dns_configs.get(target_adapter) or network.get_current_dns(target_adapter)
-            storage.push_dns_history(target_adapter, cur_dns)
-            storage.record_recent_provider(target_prov["name"])
+            if not parsed.dry_run:
+                storage.push_dns_history(target_adapter, cur_dns)
+                storage.record_recent_provider(apply_name)
 
             ok, msg, rolled_back = network.apply_dns_safe(
                 adapter_name=target_adapter,
-                dns1=target_prov["dns1"],
-                dns2=target_prov.get("dns2"),
-                ipv6_1=target_prov.get("ipv6_1"),
-                ipv6_2=target_prov.get("ipv6_2"),
+                dns1=dns1,
+                dns2=dns2,
+                ipv6_1=ipv6_1,
+                ipv6_2=ipv6_2,
+                ipv6_mode=apply_v6_mode,
                 previous_dns=cur_dns,
                 verify=do_safe,
                 dry_run=parsed.dry_run,
                 enable_encrypted=parsed.doh,
-                doh_url=target_prov.get("doh_url"),
-                dot_host=target_prov.get("dot_host"),
+                doh_url=doh_url,
+                dot_host=dot_host,
             )
 
             if parsed.json:
                 print(json.dumps({
                     "success": ok,
-                    "provider": target_prov["name"],
-                    "dns1": target_prov["dns1"],
-                    "dns2": target_prov.get("dns2", ""),
+                    "provider": apply_name,
+                    "dns1": dns1 or "",
+                    "dns2": dns2 or "",
+                    "ipv6_1": ipv6_1 or "",
+                    "ipv6_2": ipv6_2 or "",
                     "adapter": target_adapter,
                     "message": msg,
                     "rolled_back": rolled_back,
                 }))
             else:
                 if ok:
-                    sec_str = f", {target_prov['dns2']}" if target_prov.get("dns2") else ""
                     console.print(
-                        f"[bold green]✔ Applied [bold white]{target_prov['name']}[/bold white] "
-                        f"({target_prov['dns1']}{sec_str}) on [bold cyan]{target_adapter}[/bold cyan] & cache flushed.[/bold green]"
+                        f"[bold green]✔ Applied [bold white]{apply_name}[/bold white] "
+                        f"on [bold cyan]{target_adapter}[/bold cyan]: {msg}[/bold green]"
                     )
                 else:
                     console.print(f"[bold red]❌ {msg}[/bold red]")
@@ -570,41 +664,45 @@ def handle_cli(args: Optional[List[str]] = None) -> bool:
         servers = cur_dns.get("servers", [])
         v6_servers = cur_dns.get("ipv6_servers", [])
         is_router_default = cur_dns.get("is_router_default", False)
-        match = storage.match_dns_provider_details(servers)
+        match = storage.match_dns_provider_details(servers, ipv6_ips=v6_servers)
 
         if parsed.json:
             print(json.dumps({
                 "adapter": target_adapter,
                 "servers": servers,
                 "ipv6_servers": v6_servers,
+                "static_ipv6_servers": cur_dns.get("static_ipv6_servers", []),
+                "ipv6_enabled": cur_dns.get("ipv6_enabled", True),
                 "is_dhcp": cur_dns.get("is_dhcp", True),
                 "is_static": cur_dns.get("is_static", False),
+                "is_v6_static": cur_dns.get("is_v6_static", False),
                 "is_router_default": is_router_default,
                 "provider": match["name"] if match else None,
                 "provider_index": match["index"] if match else None,
             }, indent=2))
         else:
+            v6_suffix = f"  |  IPv6: {', '.join(v6_servers)}" if v6_servers else ("  |  IPv6: Disabled" if cur_dns.get("ipv6_enabled") is False else "")
             if match:
                 idx_str = f"[bold yellow][#{match['index']} • {match['category']}][/bold yellow]"
-                ips_str = ", ".join(servers)
+                ips_str = ", ".join(servers) if servers else "DHCP (v4)"
                 console.print(
                     f"[bold cyan]Adapter:[/bold cyan] [bold white]{target_adapter}[/bold white]  |  "
                     f"[bold magenta]{match['name']}[/bold magenta] {idx_str}  |  "
-                    f"[bold green]{ips_str}[/bold green]"
+                    f"[bold green]{ips_str}[/bold green][dim green]{v6_suffix}[/dim green]"
                 )
-            elif not servers or is_router_default:
+            elif (not servers or is_router_default) and not v6_servers:
                 console.print(
                     f"[bold cyan]Adapter:[/bold cyan] [bold white]{target_adapter}[/bold white]  |  "
                     f"[italic yellow]Automatic (DHCP / Router Default)[/italic yellow]  |  "
-                    f"[dim]No static DNS configured[/dim]"
+                    f"[dim]No static DNS configured{v6_suffix}[/dim]"
                 )
             else:
-                ips_str = ", ".join(servers)
-                config_type = "Static Custom DNS" if cur_dns.get("is_static") else "DHCP Assigned DNS"
+                ips_str = ", ".join(servers) if servers else "None (v4 DHCP)"
+                config_type = "Static Custom DNS" if cur_dns.get("is_static") or cur_dns.get("is_v6_static") else "DHCP Assigned DNS"
                 console.print(
                     f"[bold cyan]Adapter:[/bold cyan] [bold white]{target_adapter}[/bold white]  |  "
                     f"[dim]{config_type}[/dim]  |  "
-                    f"[bold green]{ips_str}[/bold green]"
+                    f"[bold green]{ips_str}[/bold green][dim green]{v6_suffix}[/dim green]"
                 )
         sys.exit(0)
 
@@ -614,9 +712,10 @@ def handle_cli(args: Optional[List[str]] = None) -> bool:
         servers = cur_dns.get("servers", [])
         v6_servers = cur_dns.get("ipv6_servers", [])
         is_router_default = cur_dns.get("is_router_default", False)
-        match = storage.match_dns_provider_details(servers)
+        match = storage.match_dns_provider_details(servers, ipv6_ips=v6_servers)
         provider_name = f"{match['name']} [#{match['index']}]" if match else ("Router Default" if is_router_default else "Custom Profile")
         dhcp_str = "DHCP (Automatic)" if cur_dns.get("is_dhcp") else "Static"
+        v6_enabled = cur_dns.get("ipv6_enabled", True)
 
         if parsed.json:
             print(json.dumps({
@@ -624,13 +723,19 @@ def handle_cli(args: Optional[List[str]] = None) -> bool:
                 "status": dhcp_str,
                 "servers": servers,
                 "ipv6_servers": v6_servers,
+                "static_ipv6_servers": cur_dns.get("static_ipv6_servers", []),
+                "ipv6_enabled": v6_enabled,
+                "is_v6_static": cur_dns.get("is_v6_static", False),
                 "profile": provider_name,
                 "ips": cur_dns.get("ips", []),
                 "gateways": cur_dns.get("gateways", []),
             }, indent=2))
         else:
             servers_str = ", ".join(servers) or "None (Router Default)"
-            v6_str = ", ".join(v6_servers) or "None"
+            if not v6_enabled:
+                v6_str = "Disabled / Unavailable on Adapter"
+            else:
+                v6_str = ", ".join(v6_servers) or "Automatic (DHCPv6 / RA)"
             console.print(f"[bold cyan]Adapter:     [/bold cyan] [bold white]{target_adapter}[/bold white]")
             console.print(f"[bold cyan]Status:      [/bold cyan] [bold yellow]{dhcp_str}[/bold yellow]")
             console.print(f"[bold cyan]IPv4 Servers:[/bold cyan] [bold green]{servers_str}[/bold green]")

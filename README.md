@@ -26,32 +26,32 @@
 │         Instant 1-Step DNS Switcher • Low Latency & Bypass • Windows Native │
 └─────────────────────────────────────────────────────────────────────────────┘
 ┌─────────────────────────── 📡 Live System Status ───────────────────────────┐
-│       Privileges:  🛡️ Administrator                                          │
-│ Active Interface:  📶 Wi-Fi                                                 │
-│   Configured DNS:  178.22.122.100  |  185.51.200.2                          │
-│   Active Profile:  ✨ Shecan (178)                                          │
-│     Previous DNS:  1.1.1.1, 1.0.0.1 (Press [U] to revert)                   │
+│ Interface:  📶 Wi-Fi (192.168.1.102)     Privileges: 🛡️ Administrator       │
+│ IPv4 DNS:   1.1.1.1  |  1.0.0.1          Profile: ● Cloudflare (1.1.1.1)    │
+│ IPv6 DNS:   2606:4700:4700::1111 | ...   Static IPv6 • Dual-Stack           │
+│ Previous:   192.168.1.1                  ([U] Undo)                         │
 └─────────────────────────────────────────────────────────────────────────────┘
 ┌─────┬──────────────────────────┬─────────────────┬─────┬──────────────────────────┬─────────────────┐
 │   # │ Provider Name            │ Primary IP      │   # │ Provider Name            │ Primary IP      │
 ├─────┼──────────────────────────┼─────────────────┼─────┼──────────────────────────┼─────────────────┤
-│  1. │ ⭐ Shecan (178)          │ 178.22.122.100  │ 14. │ Alternate DNS            │ 76.76.19.19     │
-│  2. │ ⭐ Shecan (185)          │ 185.51.200.2    │ 15. │ Verisign                 │ 64.6.64.6       │
-│  3. │ ⭐ Electro               │ 78.157.42.100   │ 16. │ Neustar UltraDNS         │ 156.154.70.1    │
-│  4. │ 403 Online               │ 10.202.10.202   │ 17. │ Comodo Secure            │ 8.26.56.26      │
-│  5. │ Radar Game               │ 10.202.10.10    │ 18. │ Yandex DNS               │ 77.88.8.8       │
-│  6. │ Bogzar DNS               │ 185.55.226.26   │ 19. │ Dyn DNS                  │ 216.146.35.35   │
-│  7. │ Gozar DNS                │ 185.55.225.25   │ 20. │ Quad9 (Malware Block)    │ 9.9.9.9         │
-│  8. │ Host Iran                │ 172.29.2.100    │ 21. │ AdGuard DNS (Default)    │ 94.140.14.14    │
-│  9. │ Shatel DNS               │ 85.15.1.15      │ 22. │ AdGuard DNS (Legacy)     │ 176.103.130.130 │
-│ 10. │ Pishgaman DNS            │ 5.202.100.100   │ 23. │ CleanBrowsing (Security) │ 185.228.168.9   │
-│ 11. │ ⭐ Cloudflare (1.1.1.1)  │ 1.1.1.1         │ 24. │ SafeDNS                  │ 195.46.39.39    │
-│ 12. │ Google Public DNS        │ 8.8.8.8         │ 25. │ DNS.Watch                │ 84.200.69.80    │
-│ 13. │ OpenDNS (Cisco)          │ 208.67.222.222  │ 26. │ OpenNIC                  │ 46.151.208.154  │
+│  1. │ ⭐ Electro               │ 78.157.42.100   │ 14. │ Neustar UltraDNS         │ 156.154.70.1    │
+│  2. │ ⭐ Cloudflare (1.1.1.1)  │ 1.1.1.1         │ 15. │ Comodo Secure            │ 8.26.56.26      │
+│  3. │ ⭐ Quad9 (Malware Block) │ 9.9.9.9         │ 16. │ Yandex DNS               │ 77.88.8.8       │
+│  4. │ 403 Online               │ 10.202.10.202   │ 17. │ Dyn DNS                  │ 216.146.35.35   │
+│  5. │ Radar Game               │ 10.202.10.10    │ 18. │ Cloudflare Family        │ 1.1.1.3         │
+│  6. │ Bogzar DNS               │ 185.55.226.26   │ 19. │ AdGuard DNS (Default)    │ 94.140.14.14    │
+│  7. │ Gozar DNS                │ 185.55.225.25   │ 20. │ AdGuard DNS (Legacy)     │ 176.103.130.130 │
+│  8. │ Host Iran                │ 172.29.2.100    │ 21. │ CleanBrowsing (Security) │ 185.228.168.9   │
+│  9. │ Shatel DNS               │ 85.15.1.15      │ 22. │ SafeDNS                  │ 195.46.39.39    │
+│ 10. │ Pishgaman DNS            │ 5.202.100.100   │ 23. │ DNS.Watch                │ 84.200.69.80    │
+│ 11. │ Google Public DNS        │ 8.8.8.8         │ 24. │ OpenNIC                  │ 46.151.208.154  │
+│ 12. │ OpenDNS (Cisco)          │ 208.67.222.222  │ 25. │ Verisign                 │ 64.6.64.6       │
+│ 13. │ Alternate DNS            │ 76.76.19.19     │     │                          │                 │
 └─────┴──────────────────────────┴─────────────────┴─────┴──────────────────────────┴─────────────────┘
-0. Reset DHCP • [U] Undo • [P] Fav Pin • [C] Current DNS • [L] Leak Test • [B] Benchmark • [M] Custom • [S] Adapter • [F] Flush • [Q] Exit
+0. Reset DHCP • 1-N/Name/IP: Apply • [V] IPv6 • [U] Undo • [B] Benchmark • [L] Leak Test • [W] Watch
+[P] Fav Pin • [G] Filter • [M] Custom Profiles • [S] Adapter • [F] Flush • [O] Settings • [Q] Exit
 
-👉 Enter DNS number [0-26] or Hotkey (U/P/C/L/B/M/S/F/Q): 
+👉 Enter DNS number [0-25], Name, IP, or Hotkey: 
 ```
 
 ---
@@ -63,7 +63,8 @@
 * ⏪ **1-Click Undo / Revert (`[U]`)**: Automatically remembers your previous DNS configuration before every change, enabling instant rollback with `[U]`.
 * ⭐ **Favorite Server Pinning (`[P]`)**: Pin your top-preferred DNS servers with golden star badges at the top of the grid.
 * 🕵️ **DNS Leak & Hijack Auditor (`[L]`)**: Detects transparent ISP DNS proxying, NXDOMAIN query hijacking, and DNS response poisoning.
-* 🌐 **Dual-Stack IPv6 Support**: Automatically configures corresponding IPv6 DNS addresses alongside IPv4 when IPv6 is enabled.
+* 🌐 **Dual-Stack & IPv6-Only Support**: Full IPv6 DNS switching, custom IPv6 profiles, `[V]` IPv6 Manager, `--ipv6` / `--clear-ipv6` / `--ipv6-mode` CLI flags, and graceful fallback when IPv6 is disabled or unavailable on an adapter.
+* 👨‍👩‍👧 **Family & Threat Filtering**: Includes **Cloudflare Family (`1.1.1.3` / `1.0.0.3` / `2606:4700:4700::1113`)** alongside standard Cloudflare (`1.1.1.1`), Quad9 (`9.9.9.9`), Google (`8.8.8.8`), AdGuard, and CleanBrowsing.
 * 🚀 **0.59s Parallel UDP Speed Benchmark (`[B]`)**: Concurrently tests actual domain resolution latency (UDP Port 53) across 26+ servers with 1-click connect to the fastest responder.
 * 🏷️ **Service & Gaming Badges**: Visual tags identifying ideal use-cases (`[🎮 Gaming]`, `[💻 Dev / Docker]`, `[⚡ Bypass]`, `[🛡️ AdBlock]`).
 * 🛡️ **Zero-Friction Windows Integration**:
@@ -84,8 +85,20 @@ DNS-Changer.exe --set 1
 # Apply by provider name (fuzzy match)
 DNS-Changer.exe --set electro
 
-# Apply custom DNS addresses directly
+# Apply custom DNS addresses directly (IPv4, IPv6, or mixed dual-stack)
 DNS-Changer.exe --set "1.1.1.1, 1.0.0.1"
+DNS-Changer.exe --set "2606:4700:4700::1111, 2606:4700:4700::1001"
+
+# Apply Cloudflare Family (malware + adult-content filter)
+DNS-Changer.exe --set "cloudflare family"
+
+# Apply or reset IPv6 DNS independently (without changing IPv4)
+DNS-Changer.exe --ipv6 cloudflare
+DNS-Changer.exe --ipv6 "2606:4700:4700::1113, 2606:4700:4700::1003"
+DNS-Changer.exe --clear-ipv6
+
+# Override IPv6 handling policy (dual_stack | clear_on_ipv4_only | preserve)
+DNS-Changer.exe --set electro --ipv6-mode clear_on_ipv4_only
 
 # Silently benchmark and auto-connect to the lowest latency DNS
 DNS-Changer.exe --auto-best
@@ -243,9 +256,10 @@ DNS Changer Pro is engineered for near-zero latency and instant execution:
 
 | Key | Action | Description |
 | :---: | :--- | :--- |
-| **`0` - `26`** | **Quick Apply** | Sets chosen DNS, flushes cache in 0.1ms, and auto-exits in 1s. |
-| **`0`** | **Reset DHCP** | Reverts adapter DNS back to automatic router defaults. |
-| **`U`** | **Undo / Revert** | Restores the previous DNS configuration in 1 click. |
+| **`0` - `N`** | **Quick Apply** | Sets chosen DNS (or type a provider name / IPv4 / IPv6 directly). |
+| **`0`** | **Reset DHCP** | Reverts adapter IPv4 and IPv6 DNS back to automatic router defaults. |
+| **`V`** | **IPv6 Manager** | Apply IPv6-only or dual-stack profiles, enter custom IPv6, reset DHCPv6, or set policy. |
+| **`U`** | **Undo / Revert** | Restores the previous IPv4/IPv6 DNS configuration in 1 click. |
 | **`P`** | **Pin Favorites** | Toggle golden star pinned status for your preferred servers. |
 | **`C`** | **Current DNS** | Inspects active DNS servers and matches against preset provider names. |
 | **`L`** | **Leak Audit** | Runs comprehensive DNS leak, NXDOMAIN hijack & tampering audit. |
@@ -287,7 +301,7 @@ Press **`B`** (or run `DNS-Changer.exe --benchmark`) to run a live speed benchma
 ├───┼─────────┼──────────────────────┼────────────┼────────────────┼───────────┤
 │ 1 │ ⚡ FAST │ 403 Online           │ Anti-Sanc… │ 10.202.10.202  │    1.0 ms │
 │ 2 │ ⚡ FAST │ Electro              │ Anti-Sanc… │ 78.157.42.100  │    1.2 ms │
-│ 3 │ ⚡ FAST │ Shecan (178)         │ Anti-Sanc… │ 178.22.122.100 │    9.7 ms │
+│ 3 │ ⚡ FAST │ Cloudflare Family    │ Privacy &… │ 1.1.1.3        │    9.7 ms │
 │ 4 │  ✔ OK   │ Cloudflare (1.1.1.1) │ Global & … │ 1.1.1.1        │   45.2 ms │
 │ 5 │  ✔ OK   │ Google Public DNS    │ Global & … │ 8.8.8.8        │   52.1 ms │
 │ 6 │ ✖ FAIL  │ SafeDNS              │ Privacy &… │ 195.46.39.39   │ Timed out │

@@ -116,11 +116,38 @@ class TestLeakTest(unittest.TestCase):
 
         report = leak_test.run_dns_leak_audit(
             "Wi-Fi",
-            configured_dns=["178.22.122.100"],
+            configured_dns=["78.157.42.100"],
             ipv6_dns=["2001:db8::1"],
         )
         self.assertEqual(report["security_score"], "LEAK_RISK")
         self.assertTrue(report["ipv6_leak_risk"])
+
+    @patch("dns.resolver.Resolver")
+    def test_matched_dual_stack_is_secure(self, mock_res_cls):
+        """Verifies matching dual-stack IPv4+IPv6 (e.g. Cloudflare) is SECURE, not a false leak."""
+        import dns.resolver
+
+        mock_inst = MagicMock()
+        mock_res_cls.return_value = mock_inst
+
+        def resolve_side_effect(domain, rdtype):
+            if "nonexistent" in domain:
+                raise dns.resolver.NXDOMAIN()
+            if domain == "one.one.one.one":
+                return ["1.1.1.1"]
+            if domain == "dns.google":
+                return ["8.8.8.8"]
+            return ["1.2.3.4"]
+
+        mock_inst.resolve.side_effect = resolve_side_effect
+
+        report = leak_test.run_dns_leak_audit(
+            "Wi-Fi",
+            configured_dns=["1.1.1.1", "1.0.0.1"],
+            ipv6_dns=["2606:4700:4700::1111", "2606:4700:4700::1001"],
+        )
+        self.assertEqual(report["security_score"], "SECURE")
+        self.assertFalse(report["ipv6_leak_risk"])
 
     def test_display_renders_unreachable_safely(self):
         """Verifies display.print_leak_test_report does not crash or print COMPROMISED for unreachable."""

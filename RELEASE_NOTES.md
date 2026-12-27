@@ -33,7 +33,7 @@ Detect whether your traffic is leaking or being intercepted with a 5-tier securi
 
 ### 5. 🇮🇷 Curated Anti-Sanction & Bypass Catalog
 Built-in presets for international and regional anti-sanction services:
-- **Anti-Sanction & Gaming:** Shecan, Electro, 403 Online, Radar Game, Bogzar, Gozar, Host Iran.
+- **Anti-Sanction & Gaming:** Electro, 403 Online, Radar Game, Bogzar, Gozar, Host Iran.
 - **RFC 1918 Private IP Protection:** Accurately recognizes legitimate anti-sanction servers using private ranges (`10.202.10.202`, `10.202.10.10`, `172.29.2.100`) as static custom resolvers, never misidentifying them as router defaults.
 - **Global & Privacy:** Cloudflare (1.1.1.1), Google Public DNS, Quad9 (Malware Blocking), AdGuard (Ad-blocking), OpenDNS, CleanBrowsing, DNS.Watch, OpenNIC.
 

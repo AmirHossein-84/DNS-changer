@@ -223,8 +223,14 @@ class LinuxDNSBackend(DNSBackend):
             static_dns: List[str] = []
             static_ipv6: List[str] = []
             is_static = False
+            is_v6_static = False
+            ipv6_enabled = True
             prop_res = self._run_cmd(
-                ["nmcli", "-t", "-f", "ipv4.dns,ipv4.ignore-auto-dns,ipv6.dns", "connection", "show", uuid],
+                [
+                    "nmcli", "-t", "-f",
+                    "ipv4.dns,ipv4.ignore-auto-dns,ipv6.dns,ipv6.ignore-auto-dns,ipv6.method",
+                    "connection", "show", uuid,
+                ],
                 timeout=3.0,
             )
             if prop_res.returncode == 0:
@@ -242,12 +248,22 @@ class LinuxDNSBackend(DNSBackend):
                     elif p_line.startswith("ipv6.dns:"):
                         v = p_line.split(":", 1)[1].strip()
                         if v and v != "--":
-                            for token in v.split():
-                                if is_valid_ipv6(token) and token not in static_ipv6:
+                            for token in re.split(r"[,\s]+", v):
+                                if token and is_valid_ipv6(token) and token not in static_ipv6:
                                     static_ipv6.append(token)
+                    elif p_line.startswith("ipv6.ignore-auto-dns:"):
+                        v = p_line.split(":", 1)[1].strip().lower()
+                        if v in ("yes", "true", "1"):
+                            is_v6_static = True
+                    elif p_line.startswith("ipv6.method:"):
+                        v = p_line.split(":", 1)[1].strip().lower()
+                        if v in ("disabled", "ignore"):
+                            ipv6_enabled = False
 
             if static_dns:
                 is_static = True
+            if static_ipv6:
+                is_v6_static = True
 
             iface_ips = []
             gateway_ips = []
@@ -288,6 +304,8 @@ class LinuxDNSBackend(DNSBackend):
                 "is_static": is_static,
                 "is_dhcp": is_dhcp,
                 "is_router_default": is_router_default,
+                "is_v6_static": is_v6_static,
+                "ipv6_enabled": ipv6_enabled,
                 "ips": iface_ips,
                 "gateways": gateway_ips,
             }
@@ -387,9 +405,11 @@ class LinuxDNSBackend(DNSBackend):
                 "dhcp_servers": [],
                 "ipv6_servers": ipv6_servers,
                 "static_ipv6_servers": ipv6_servers,
-                "is_static": bool(servers),
-                "is_dhcp": not bool(servers),
-                "is_router_default": not bool(servers),
+                "is_static": bool(ipv4_servers),
+                "is_dhcp": not bool(ipv4_servers),
+                "is_router_default": not bool(ipv4_servers),
+                "is_v6_static": bool(ipv6_servers),
+                "ipv6_enabled": self.has_ipv6_enabled(ifname),
                 "ips": ips,
                 "gateways": [],
             }
@@ -437,8 +457,8 @@ class LinuxDNSBackend(DNSBackend):
                         is_static = line.split(":", 1)[1].strip().lower() in ("yes", "true", "1")
                     elif line.startswith("ipv6.dns:"):
                         v = line.split(":", 1)[1].strip()
-                        for ip in v.split():
-                            if is_valid_ipv6(ip) and ip not in ipv6_servers:
+                        for ip in re.split(r"[,\s]+", v):
+                            if ip and is_valid_ipv6(ip) and ip not in ipv6_servers:
                                 ipv6_servers.append(ip)
 
             return {
@@ -446,10 +466,12 @@ class LinuxDNSBackend(DNSBackend):
                 "static_servers": servers if is_static else [],
                 "dhcp_servers": [],
                 "ipv6_servers": ipv6_servers,
-                "static_ipv6_servers": ipv6_servers if is_static else [],
+                "static_ipv6_servers": ipv6_servers if ipv6_servers else [],
                 "is_static": is_static or bool(servers),
                 "is_dhcp": not is_static,
                 "is_router_default": not servers,
+                "is_v6_static": bool(ipv6_servers),
+                "ipv6_enabled": self.has_ipv6_enabled(adapter_name),
                 "ips": [],
                 "gateways": [],
             }
@@ -497,7 +519,7 @@ class LinuxDNSBackend(DNSBackend):
     def set_dns(
         self,
         adapter_name: str,
-        dns1: str,
+        dns1: Optional[str] = None,
         dns2: Optional[str] = None,
         ipv6_1: Optional[str] = None,
         ipv6_2: Optional[str] = None,
@@ -508,32 +530,49 @@ class LinuxDNSBackend(DNSBackend):
         dry_run: bool = False,
     ) -> Tuple[bool, str]:
         """
-        Configures IPv4 and IPv6 DNS in a single batch operation.
+        Configures IPv4 and/or IPv6 DNS in a single batch operation.
         Uses NetworkManager with live device reapply, falling back to resolvectl.
         """
-        if not is_valid_ipv4(dns1):
-            return False, f"Invalid primary IPv4 DNS address: {dns1}"
-        if dns2 and not is_valid_ipv4(dns2):
-            return False, f"Invalid secondary IPv4 DNS address: {dns2}"
-        if ipv6_1 and not is_valid_ipv6(ipv6_1):
-            return False, f"Invalid primary IPv6 DNS address: {ipv6_1}"
-        if ipv6_2 and not is_valid_ipv6(ipv6_2):
-            return False, f"Invalid secondary IPv6 DNS address: {ipv6_2}"
+        v4_1 = (dns1 or "").strip()
+        v4_2 = (dns2 or "").strip()
+        v6_1 = (ipv6_1 or "").strip()
+        v6_2 = (ipv6_2 or "").strip()
+
+        if not v4_1 and not v6_1:
+            return False, "At least one IPv4 or IPv6 DNS address must be provided."
+
+        if v4_1 and not is_valid_ipv4(v4_1):
+            return False, f"Invalid primary IPv4 DNS address: {v4_1}"
+        if v4_2 and not is_valid_ipv4(v4_2):
+            return False, f"Invalid secondary IPv4 DNS address: {v4_2}"
+        if v6_1 and not is_valid_ipv6(v6_1):
+            return False, f"Invalid primary IPv6 DNS address: {v6_1}"
+        if v6_2 and not is_valid_ipv6(v6_2):
+            return False, f"Invalid secondary IPv6 DNS address: {v6_2}"
+
+        warning_note = ""
+        v6_configured = False
+        apply_v6 = bool(v6_1) and (not v4_1 or ipv6_mode != "preserve")
 
         # ---------------- NetworkManager Branch ----------------
         if self.is_networkmanager_active():
             target_spec, device = self._resolve_connection_target(adapter_name)
-            dns_str = f"{dns1.strip()} {dns2.strip()}" if (dns2 and dns2.strip()) else dns1.strip()
+            mod_args = ["con", "mod"] + target_spec
 
-            mod_args = ["con", "mod"] + target_spec + [
-                "ipv4.dns", dns_str,
-                "ipv4.ignore-auto-dns", "yes",
-            ]
+            if v4_1:
+                dns_str = f"{v4_1} {v4_2}" if v4_2 else v4_1
+                mod_args.extend(["ipv4.dns", dns_str, "ipv4.ignore-auto-dns", "yes"])
 
-            if ipv6_1 and ipv6_1.strip() and ipv6_mode != "preserve":
-                v6_str = f"{ipv6_1.strip()} {ipv6_2.strip()}" if (ipv6_2 and ipv6_2.strip()) else ipv6_1.strip()
-                mod_args.extend(["ipv6.dns", v6_str, "ipv6.ignore-auto-dns", "yes"])
-            elif not ipv6_1 and ipv6_mode == "clear_on_ipv4_only":
+            if apply_v6:
+                if not dry_run and not self.has_ipv6_enabled(adapter_name):
+                    if not v4_1:
+                        return False, f"IPv6 is disabled or unavailable on adapter '{adapter_name}'."
+                    warning_note = f" (IPv6 skipped: IPv6 disabled/unavailable on '{adapter_name}')."
+                else:
+                    v6_str = f"{v6_1} {v6_2}" if v6_2 else v6_1
+                    mod_args.extend(["ipv6.dns", v6_str, "ipv6.ignore-auto-dns", "yes"])
+                    v6_configured = True
+            elif not v6_1 and v4_1 and ipv6_mode == "clear_on_ipv4_only":
                 mod_args.extend(["ipv6.dns", "", "ipv6.ignore-auto-dns", "no"])
 
             res = self._run_nmcli(mod_args, dry_run=dry_run)
@@ -550,17 +589,35 @@ class LinuxDNSBackend(DNSBackend):
                 self._run_nmcli(["con", "up"] + target_spec, timeout=8.0, dry_run=dry_run)
 
             self.flush_dns_cache(dry_run=dry_run)
-            return True, f"Successfully set DNS to {dns1}" + (f", {dns2}" if dns2 else "")
+            parts = []
+            if v4_1:
+                parts.append(f"IPv4: {v4_1}" + (f", {v4_2}" if v4_2 else ""))
+            if v6_configured and v6_1:
+                parts.append(f"IPv6: {v6_1}" + (f", {v6_2}" if v6_2 else ""))
+            return True, f"Successfully set DNS ({' | '.join(parts)}){warning_note}"
 
         # ---------------- resolvectl Branch ----------------
         if shutil.which("resolvectl"):
-            dns_targets = [dns1]
-            if dns2:
-                dns_targets.append(dns2)
-            if ipv6_1 and ipv6_mode != "preserve":
-                dns_targets.append(ipv6_1)
-            if ipv6_2 and ipv6_mode != "preserve":
-                dns_targets.append(ipv6_2)
+            dns_targets: List[str] = []
+            if v4_1:
+                dns_targets.append(v4_1)
+                if v4_2:
+                    dns_targets.append(v4_2)
+            elif not dry_run:
+                # Preserve existing IPv4 DNS when applying IPv6-only via resolvectl
+                existing = self.get_current_dns(adapter_name)
+                dns_targets.extend(existing.get("servers", []))
+
+            if apply_v6:
+                if not dry_run and not self.has_ipv6_enabled(adapter_name):
+                    if not v4_1:
+                        return False, f"IPv6 is disabled or unavailable on adapter '{adapter_name}'."
+                    warning_note = f" (IPv6 skipped: IPv6 disabled/unavailable on '{adapter_name}')."
+                else:
+                    dns_targets.append(v6_1)
+                    if v6_2:
+                        dns_targets.append(v6_2)
+                    v6_configured = True
 
             res = self._run_cmd(["resolvectl", "dns", adapter_name] + dns_targets, dry_run=dry_run)
             if res.returncode != 0:
@@ -571,9 +628,50 @@ class LinuxDNSBackend(DNSBackend):
                 self._run_cmd(["resolvectl", "dnsovertls", adapter_name, tls_mode], dry_run=dry_run)
 
             self.flush_dns_cache(dry_run=dry_run)
-            return True, f"Successfully set DNS to {dns1}" + (f", {dns2}" if dns2 else "")
+            parts = []
+            if v4_1:
+                parts.append(f"IPv4: {v4_1}" + (f", {v4_2}" if v4_2 else ""))
+            if v6_configured and v6_1:
+                parts.append(f"IPv6: {v6_1}" + (f", {v6_2}" if v6_2 else ""))
+            return True, f"Successfully set DNS ({' | '.join(parts)}){warning_note}"
 
         return False, "Neither NetworkManager (nmcli) nor systemd-resolved (resolvectl) is available on this system."
+
+    def clear_ipv6_dns(self, adapter_name: str, dry_run: bool = False) -> Tuple[bool, str]:
+        """Resets adapter IPv6 DNS back to automatic (DHCPv6/RA) without altering IPv4."""
+        if self.is_networkmanager_active():
+            target_spec, device = self._resolve_connection_target(adapter_name)
+            mod_args = ["con", "mod"] + target_spec + [
+                "ipv6.dns", "",
+                "ipv6.ignore-auto-dns", "no",
+            ]
+            res = self._run_nmcli(mod_args, dry_run=dry_run)
+            if res.returncode != 0:
+                return False, f"Failed to reset IPv6 DNS: {res.stderr or res.stdout}"
+
+            reapplied = False
+            if device:
+                reapply_res = self._run_nmcli(["device", "reapply", device], timeout=5.0, dry_run=dry_run)
+                reapplied = (reapply_res.returncode == 0)
+
+            if not reapplied:
+                self._run_nmcli(["con", "up"] + target_spec, timeout=8.0, dry_run=dry_run)
+
+            self.flush_dns_cache(dry_run=dry_run)
+            return True, f"Successfully reset IPv6 DNS for '{adapter_name}' to Automatic (DHCPv6)."
+
+        if shutil.which("resolvectl"):
+            existing_v4 = [] if dry_run else self.get_current_dns(adapter_name).get("servers", [])
+            if existing_v4:
+                res = self._run_cmd(["resolvectl", "dns", adapter_name] + existing_v4, dry_run=dry_run)
+            else:
+                res = self._run_cmd(["resolvectl", "revert", adapter_name], dry_run=dry_run)
+            if res.returncode != 0:
+                return False, f"resolvectl failed: {res.stderr or res.stdout}"
+            self.flush_dns_cache(dry_run=dry_run)
+            return True, f"Successfully reset IPv6 DNS for '{adapter_name}' to Automatic (DHCPv6)."
+
+        return False, "Neither NetworkManager nor systemd-resolved is available."
 
     def clear_dns(self, adapter_name: str, dry_run: bool = False) -> Tuple[bool, str]:
         """Resets adapter DNS back to automatic (DHCP)."""

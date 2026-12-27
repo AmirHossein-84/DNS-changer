@@ -15,6 +15,12 @@ from core.models import is_valid_ipv4, is_valid_ipv6
 from core.storage import identify_dns_provider
 
 IPV4_PATTERN = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+# Windows assigns deprecated site-local fec0:0:0:ffff::1..3 as placeholder IPv6 DNS when unconfigured
+_WINDOWS_PLACEHOLDER_IPV6 = {
+    "fec0:0:0:ffff::1",
+    "fec0:0:0:ffff::2",
+    "fec0:0:0:ffff::3",
+}
 
 
 def _extract_ipv6_tokens(text: str) -> List[str]:
@@ -23,21 +29,65 @@ def _extract_ipv6_tokens(text: str) -> List[str]:
     # Match potential hexadecimal IPv6 candidates (with colons)
     candidates = re.findall(r"(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}", text)
     for c in candidates:
-        candidate = c.strip(":")
+        candidate = c.strip(":").strip("[]")
         if not candidate:
             continue
-        # Also test with brackets stripped if any
-        candidate = candidate.strip("[]")
         try:
             addr = ipaddress.IPv6Address(candidate)
-            # Filter out unspecified and loopback
-            if not addr.is_unspecified and not addr.is_loopback:
-                ip_str = str(addr)
-                if ip_str not in valid_ips:
-                    valid_ips.append(ip_str)
+            ip_str = str(addr)
+            if (
+                not addr.is_unspecified
+                and not addr.is_loopback
+                and ip_str not in _WINDOWS_PLACEHOLDER_IPV6
+                and ip_str not in valid_ips
+            ):
+                valid_ips.append(ip_str)
         except ValueError:
             continue
     return valid_ips
+
+
+def _is_ipv6_continuation_line(line: str) -> bool:
+    """Returns True if line looks like a bare IPv6 continuation line rather than a property label."""
+    return bool(re.match(r"^\s*[0-9a-fA-F:]+(?:%[^\s]+)?\s*$", line))
+
+
+def _parse_ipv6_dns_section(body: str) -> Tuple[List[str], List[str]]:
+    """Parses netsh interface ipv6 show dnsservers output into (static_v6, dhcp_v6)."""
+    static_v6: List[str] = []
+    dhcp_v6: List[str] = []
+    mode_v6: Optional[str] = None
+
+    for line in body.splitlines():
+        lower_line = line.lower()
+        if "statically configured" in lower_line or "statisch konfigurierte" in lower_line:
+            mode_v6 = "static"
+            for ip in _extract_ipv6_tokens(line):
+                if ip not in static_v6:
+                    static_v6.append(ip)
+            continue
+        elif (
+            "dhcp" in lower_line
+            or "router advertisement" in lower_line
+            or bool(re.search(r"\bra\b", lower_line))
+        ):
+            mode_v6 = "dhcp"
+            for ip in _extract_ipv6_tokens(line):
+                if ip not in dhcp_v6:
+                    dhcp_v6.append(ip)
+            continue
+
+        if mode_v6:
+            if ":" in line and not _is_ipv6_continuation_line(line):
+                mode_v6 = None
+            else:
+                for ip in _extract_ipv6_tokens(line):
+                    if mode_v6 == "static" and ip not in static_v6:
+                        static_v6.append(ip)
+                    elif mode_v6 == "dhcp" and ip not in dhcp_v6:
+                        dhcp_v6.append(ip)
+
+    return static_v6, dhcp_v6
 
 
 class WindowsDNSBackend(DNSBackend):
@@ -140,6 +190,8 @@ class WindowsDNSBackend(DNSBackend):
                         "is_static": is_static,
                         "is_dhcp": is_dhcp,
                         "is_router_default": is_router_default,
+                        "is_v6_static": False,
+                        "ipv6_enabled": True,
                         "ips": iface_ips,
                         "gateways": gateway_ips,
                     }
@@ -147,7 +199,30 @@ class WindowsDNSBackend(DNSBackend):
                     if local_active_ip and local_active_ip in iface_ips:
                         primary_name = iface_name
 
-        # 3. Parse IPv6 DNS servers via netsh interface ipv6 show dnsservers
+        # 3. Discover IPv6-capable interfaces via netsh interface ipv6 show interfaces
+        ipv6_enabled_ifaces: Optional[set] = None
+        res_v6_ifaces = self._run_cmd(["netsh", "interface", "ipv6", "show", "interfaces"])
+        if res_v6_ifaces.returncode == 0 and res_v6_ifaces.stdout.strip():
+            ipv6_enabled_ifaces = set()
+            lines_v6 = res_v6_ifaces.stdout.splitlines()
+            start_v6 = 0
+            for idx, line in enumerate(lines_v6):
+                if "---" in line:
+                    start_v6 = idx + 1
+                    break
+            for line in lines_v6[start_v6:]:
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                parts = re.split(r"\s{2,}", stripped)
+                if len(parts) >= 5:
+                    ipv6_enabled_ifaces.add(parts[-1].strip())
+
+        if ipv6_enabled_ifaces is not None:
+            for iface_name, cfg in dns_configs.items():
+                cfg["ipv6_enabled"] = iface_name in ipv6_enabled_ifaces
+
+        # 4. Parse IPv6 DNS servers via netsh interface ipv6 show dnsservers
         res_v6 = self._run_cmd(["netsh", "interface", "ipv6", "show", "dnsservers"])
         if res_v6.returncode == 0:
             sections_v6 = re.split(r'Configuration for interface "([^"]+)"', res_v6.stdout)
@@ -155,40 +230,12 @@ class WindowsDNSBackend(DNSBackend):
                 for i in range(1, len(sections_v6), 2):
                     iface_name = sections_v6[i].strip()
                     iface_body = sections_v6[i + 1]
-
-                    static_v6: List[str] = []
-                    dhcp_v6: List[str] = []
-                    mode_v6: Optional[str] = None
-
-                    for line in iface_body.splitlines():
-                        lower_line = line.lower()
-                        if "statically configured" in lower_line or "statisch konfigurierte" in lower_line:
-                            mode_v6 = "static"
-                            for ip in _extract_ipv6_tokens(line):
-                                if ip not in static_v6:
-                                    static_v6.append(ip)
-                            continue
-                        elif "dhcp" in lower_line or "router advertisement" in lower_line or "ra" in lower_line:
-                            mode_v6 = "dhcp"
-                            for ip in _extract_ipv6_tokens(line):
-                                if ip not in dhcp_v6:
-                                    dhcp_v6.append(ip)
-                            continue
-
-                        if mode_v6:
-                            if ":" in line and ("interface" in lower_line or "register" in lower_line):
-                                mode_v6 = None
-                            else:
-                                for ip in _extract_ipv6_tokens(line):
-                                    if mode_v6 == "static" and ip not in static_v6:
-                                        static_v6.append(ip)
-                                    elif mode_v6 == "dhcp" and ip not in dhcp_v6:
-                                        dhcp_v6.append(ip)
-
+                    static_v6, dhcp_v6 = _parse_ipv6_dns_section(iface_body)
                     all_v6 = static_v6 if static_v6 else dhcp_v6
                     if iface_name in dns_configs:
                         dns_configs[iface_name]["ipv6_servers"] = all_v6
                         dns_configs[iface_name]["static_ipv6_servers"] = static_v6
+                        dns_configs[iface_name]["is_v6_static"] = bool(static_v6)
 
         # 4. Discover interfaces using 2+ whitespace splitting for multi-word localized states
         res_show = self._run_cmd(["netsh", "interface", "show", "interface"])
@@ -271,6 +318,8 @@ class WindowsDNSBackend(DNSBackend):
             "is_static": False,
             "is_dhcp": True,
             "is_router_default": True,
+            "is_v6_static": False,
+            "ipv6_enabled": self.has_ipv6_enabled(adapter_name),
             "ips": [],
             "gateways": [],
         }
@@ -284,6 +333,8 @@ class WindowsDNSBackend(DNSBackend):
                     servers.append(ip)
 
             dns_info["servers"] = servers
+            dns_info["static_servers"] = servers if is_static else []
+            dns_info["dhcp_servers"] = [] if is_static else servers
             dns_info["is_static"] = is_static
             dns_info["is_dhcp"] = not is_static
             dns_info["is_router_default"] = not is_static and (len(servers) == 0 or (len(servers) == 1 and servers[0].startswith("192.168.")))
@@ -291,20 +342,37 @@ class WindowsDNSBackend(DNSBackend):
         # Also probe IPv6
         res_v6 = self._run_cmd(["netsh", "interface", "ipv6", "show", "dnsservers", f"name={adapter_name}"])
         if res_v6.returncode == 0:
-            v6_servers = _extract_ipv6_tokens(res_v6.stdout)
-            dns_info["ipv6_servers"] = v6_servers
+            static_v6, dhcp_v6 = _parse_ipv6_dns_section(res_v6.stdout)
+            dns_info["static_ipv6_servers"] = static_v6
+            dns_info["ipv6_servers"] = static_v6 if static_v6 else dhcp_v6
+            dns_info["is_v6_static"] = bool(static_v6)
 
         return dns_info
 
     def has_ipv6_enabled(self, adapter_name: str) -> bool:
-        """Checks if IPv6 protocol is active on the adapter."""
-        res = self._run_cmd(["netsh", "interface", "ipv6", "show", "interface", f"name={adapter_name}"])
+        """Checks if IPv6 protocol is bound/enabled on the adapter."""
+        res = self._run_cmd(["netsh", "interface", "ipv6", "show", "interfaces", f"interface={adapter_name}"])
+        return res.returncode == 0
+
+    def _add_doh_encryption(self, server_ip: str, doh_url: str, dry_run: bool) -> bool:
+        """Registers native Windows 11 DoH template for a DNS server IP."""
+        cmd = [
+            "netsh",
+            "dns",
+            "add",
+            "encryption",
+            f"server={server_ip}",
+            f"dohtemplate={doh_url}",
+            "autoupgrade=yes",
+            "udpfallback=no",
+        ]
+        res = self._run_cmd(cmd, dry_run=dry_run)
         return res.returncode == 0
 
     def set_dns(
         self,
         adapter_name: str,
-        dns1: str,
+        dns1: Optional[str] = None,
         dns2: Optional[str] = None,
         ipv6_1: Optional[str] = None,
         ipv6_2: Optional[str] = None,
@@ -315,86 +383,112 @@ class WindowsDNSBackend(DNSBackend):
         dry_run: bool = False,
     ) -> Tuple[bool, str]:
         """
-        Sets primary & secondary IPv4 DNS, optional dual-stack IPv6 DNS,
+        Sets IPv4 and/or IPv6 DNS servers, handling unavailable IPv6 gracefully,
         and configures Windows 11 native DoH encryption when requested.
         """
-        # Validate inputs
-        if not is_valid_ipv4(dns1):
-            return False, f"Invalid primary IPv4 DNS address: {dns1}"
-        if dns2 and not is_valid_ipv4(dns2):
-            return False, f"Invalid secondary IPv4 DNS address: {dns2}"
-        if ipv6_1 and not is_valid_ipv6(ipv6_1):
-            return False, f"Invalid primary IPv6 DNS address: {ipv6_1}"
-        if ipv6_2 and not is_valid_ipv6(ipv6_2):
-            return False, f"Invalid secondary IPv6 DNS address: {ipv6_2}"
+        v4_1 = (dns1 or "").strip()
+        v4_2 = (dns2 or "").strip()
+        v6_1 = (ipv6_1 or "").strip()
+        v6_2 = (ipv6_2 or "").strip()
 
-        # 1. Set static primary IPv4 DNS
-        cmd_primary = [
-            "netsh",
-            "interface",
-            "ipv4",
-            "set",
-            "dnsservers",
-            f"name={adapter_name}",
-            "source=static",
-            f"address={dns1}",
-            "register=primary",
-            "validate=no",
-        ]
-        res1 = self._run_cmd(cmd_primary, dry_run=dry_run)
-        if res1.returncode != 0:
-            return False, f"Failed to set primary DNS: {res1.stderr or res1.stdout}"
+        if not v4_1 and not v6_1:
+            return False, "At least one IPv4 or IPv6 DNS address must be provided."
 
-        # 2. Add static secondary IPv4 DNS if provided
-        if dns2 and dns2.strip():
-            cmd_secondary = [
+        if v4_1 and not is_valid_ipv4(v4_1):
+            return False, f"Invalid primary IPv4 DNS address: {v4_1}"
+        if v4_2 and not is_valid_ipv4(v4_2):
+            return False, f"Invalid secondary IPv4 DNS address: {v4_2}"
+        if v6_1 and not is_valid_ipv6(v6_1):
+            return False, f"Invalid primary IPv6 DNS address: {v6_1}"
+        if v6_2 and not is_valid_ipv6(v6_2):
+            return False, f"Invalid secondary IPv6 DNS address: {v6_2}"
+
+        # 1. Configure IPv4 DNS if provided
+        if v4_1:
+            cmd_primary = [
                 "netsh",
                 "interface",
                 "ipv4",
-                "add",
-                "dnsservers",
-                f"name={adapter_name}",
-                f"address={dns2}",
-                "index=2",
-                "validate=no",
-            ]
-            res2 = self._run_cmd(cmd_secondary, dry_run=dry_run)
-            if res2.returncode != 0:
-                return False, f"Primary DNS set, but failed to set secondary DNS: {res2.stderr or res2.stdout}"
-
-        warning_note = ""
-
-        # 3. Handle IPv6 DNS configuration / leak prevention
-        if ipv6_1 and ipv6_mode != "preserve" and self.has_ipv6_enabled(adapter_name):
-            cmd_v6_p = [
-                "netsh",
-                "interface",
-                "ipv6",
                 "set",
                 "dnsservers",
                 f"name={adapter_name}",
                 "source=static",
-                f"address={ipv6_1}",
+                f"address={v4_1}",
                 "register=primary",
                 "validate=no",
             ]
-            self._run_cmd(cmd_v6_p, dry_run=dry_run)
-            if ipv6_2 and ipv6_2.strip():
-                cmd_v6_s = [
+            res1 = self._run_cmd(cmd_primary, dry_run=dry_run)
+            if res1.returncode != 0:
+                return False, f"Failed to set primary DNS: {res1.stderr or res1.stdout}"
+
+            if v4_2:
+                cmd_secondary = [
                     "netsh",
                     "interface",
-                    "ipv6",
+                    "ipv4",
                     "add",
                     "dnsservers",
                     f"name={adapter_name}",
-                    f"address={ipv6_2}",
+                    f"address={v4_2}",
                     "index=2",
                     "validate=no",
                 ]
-                self._run_cmd(cmd_v6_s, dry_run=dry_run)
-        elif not ipv6_1 and ipv6_mode == "clear_on_ipv4_only":
+                res2 = self._run_cmd(cmd_secondary, dry_run=dry_run)
+                if res2.returncode != 0:
+                    return False, f"Primary DNS set, but failed to set secondary DNS: {res2.stderr or res2.stdout}"
+
+        warning_note = ""
+        v6_configured = False
+
+        # 2. Configure IPv6 DNS / leak prevention
+        apply_v6 = bool(v6_1) and (not v4_1 or ipv6_mode != "preserve")
+        if apply_v6:
+            if not dry_run and not self.has_ipv6_enabled(adapter_name):
+                if not v4_1:
+                    return False, f"IPv6 is disabled or unavailable on adapter '{adapter_name}'."
+                warning_note += f" (IPv6 skipped: IPv6 disabled/unavailable on '{adapter_name}')."
+            else:
+                cmd_v6_p = [
+                    "netsh",
+                    "interface",
+                    "ipv6",
+                    "set",
+                    "dnsservers",
+                    f"name={adapter_name}",
+                    "source=static",
+                    f"address={v6_1}",
+                    "register=primary",
+                    "validate=no",
+                ]
+                res_v6_1 = self._run_cmd(cmd_v6_p, dry_run=dry_run)
+                if res_v6_1.returncode != 0:
+                    err_v6 = (res_v6_1.stderr or res_v6_1.stdout or "Unknown error").strip()
+                    if not v4_1:
+                        return False, f"Failed to set primary IPv6 DNS: {err_v6}"
+                    warning_note += f" (IPv6 skipped: {err_v6})."
+                else:
+                    v6_configured = True
+                    if v6_2:
+                        cmd_v6_s = [
+                            "netsh",
+                            "interface",
+                            "ipv6",
+                            "add",
+                            "dnsservers",
+                            f"name={adapter_name}",
+                            f"address={v6_2}",
+                            "index=2",
+                            "validate=no",
+                        ]
+                        res_v6_2 = self._run_cmd(cmd_v6_s, dry_run=dry_run)
+                        if res_v6_2.returncode != 0:
+                            err_v6_2 = (res_v6_2.stderr or res_v6_2.stdout or "Unknown error").strip()
+                            if not v4_1:
+                                return False, f"Primary IPv6 DNS set, but failed to set secondary IPv6 DNS: {err_v6_2}"
+                            warning_note += f" (Secondary IPv6 DNS warning: {err_v6_2})."
+        elif not v6_1 and v4_1 and ipv6_mode == "clear_on_ipv4_only":
             # Clear IPv6 to prevent stale IPv6 leak overriding newly selected IPv4 provider
-            cmd_v6_clear = [
+            self._run_cmd([
                 "netsh",
                 "interface",
                 "ipv6",
@@ -402,41 +496,55 @@ class WindowsDNSBackend(DNSBackend):
                 "dnsservers",
                 f"name={adapter_name}",
                 "source=dhcp",
-            ]
-            self._run_cmd(cmd_v6_clear, dry_run=dry_run)
+            ], dry_run=dry_run)
 
-        # 4. Windows 11 Native DoH Encryption (Feature #7)
+        # 3. Windows 11 Native DoH Encryption
         if enable_encrypted and doh_url:
-            doh_cmd1 = [
-                "netsh",
-                "dns",
-                "add",
-                "encryption",
-                f"server={dns1}",
-                f"dohtemplate={doh_url}",
-                "autoupgrade=yes",
-                "udpfallback=no",
-            ]
-            doh_res1 = self._run_cmd(doh_cmd1, dry_run=dry_run)
-            if doh_res1.returncode != 0:
-                warning_note = " (Note: Windows 11 required for native netsh DoH encryption)."
-            elif dns2:
-                doh_cmd2 = [
-                    "netsh",
-                    "dns",
-                    "add",
-                    "encryption",
-                    f"server={dns2}",
-                    f"dohtemplate={doh_url}",
-                    "autoupgrade=yes",
-                    "udpfallback=no",
-                ]
-                self._run_cmd(doh_cmd2, dry_run=dry_run)
+            doh_ok = True
+            if v4_1:
+                doh_ok = self._add_doh_encryption(v4_1, doh_url, dry_run=dry_run)
+                if not doh_ok:
+                    warning_note += " (Note: Windows 11 required for native netsh DoH encryption)."
+                elif v4_2:
+                    self._add_doh_encryption(v4_2, doh_url, dry_run=dry_run)
+            if v6_configured and v6_1 and doh_ok:
+                v6_doh_ok = self._add_doh_encryption(v6_1, doh_url, dry_run=dry_run)
+                if not v6_doh_ok and not v4_1:
+                    warning_note += " (Note: Windows 11 required for native netsh DoH encryption)."
+                elif v6_doh_ok and v6_2:
+                    self._add_doh_encryption(v6_2, doh_url, dry_run=dry_run)
 
-        # 5. Flush resolver cache
+        # 4. Flush resolver cache
         self.flush_dns_cache(dry_run=dry_run)
-        msg = f"Successfully set DNS to {dns1}" + (f", {dns2}" if dns2 else "") + warning_note
-        return True, msg
+
+        parts: List[str] = []
+        if v4_1:
+            parts.append(f"IPv4: {v4_1}" + (f", {v4_2}" if v4_2 else ""))
+        if v6_configured and v6_1:
+            parts.append(f"IPv6: {v6_1}" + (f", {v6_2}" if v6_2 else ""))
+        summary = " | ".join(parts) if parts else f"{v4_1 or v6_1}"
+        return True, f"Successfully set DNS ({summary}){warning_note}"
+
+    def clear_ipv6_dns(self, adapter_name: str, dry_run: bool = False) -> Tuple[bool, str]:
+        """Resets adapter IPv6 DNS to automatic (DHCPv6/RA) without altering IPv4."""
+        if not dry_run and not self.has_ipv6_enabled(adapter_name):
+            return False, f"IPv6 is disabled or unavailable on adapter '{adapter_name}'."
+
+        cmd_v6 = [
+            "netsh",
+            "interface",
+            "ipv6",
+            "set",
+            "dnsservers",
+            f"name={adapter_name}",
+            "source=dhcp",
+        ]
+        res_v6 = self._run_cmd(cmd_v6, dry_run=dry_run)
+        if res_v6.returncode != 0:
+            return False, f"Failed to reset IPv6 DNS: {res_v6.stderr or res_v6.stdout}"
+
+        self.flush_dns_cache(dry_run=dry_run)
+        return True, f"Successfully reset IPv6 DNS for '{adapter_name}' to Automatic (DHCPv6)."
 
     def clear_dns(self, adapter_name: str, dry_run: bool = False) -> Tuple[bool, str]:
         """Resets adapter IPv4 and IPv6 DNS to automatic (DHCP)."""

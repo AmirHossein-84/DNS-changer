@@ -111,8 +111,8 @@ Aktiviert      Nicht verbunden    Dediziert      Ethernet
 
         ok, msg = self.backend.set_dns(
             adapter_name="Wi-Fi",
-            dns1="178.22.122.100",  # Shecan (IPv4 only)
-            dns2="185.51.200.2",
+            dns1="78.157.42.100",  # Electro (IPv4 only)
+            dns2="78.157.42.101",
             ipv6_1=None,
             ipv6_mode="clear_on_ipv4_only",
         )
@@ -121,6 +121,111 @@ Aktiviert      Nicht verbunden    Dediziert      Ethernet
         calls = [c[0][0] for c in mock_cmd.call_args_list]
         v6_clear = [c for c in calls if "ipv6" in c and "source=dhcp" in c]
         self.assertEqual(len(v6_clear), 1)
+
+    @patch.object(WindowsDNSBackend, "_run_cmd")
+    def test_has_ipv6_enabled_uses_interface_param(self, mock_cmd):
+        """Verifies has_ipv6_enabled uses interface=<name> syntax required by netsh ipv6."""
+        mock_cmd.return_value = subprocess.CompletedProcess([], 0, stdout="Interface Wi-Fi Parameters", stderr="")
+        self.assertTrue(self.backend.has_ipv6_enabled("Wi-Fi"))
+        cmd = mock_cmd.call_args[0][0]
+        self.assertEqual(cmd, ["netsh", "interface", "ipv6", "show", "interfaces", "interface=Wi-Fi"])
+
+        mock_cmd.return_value = subprocess.CompletedProcess([], 1, stdout="", stderr="Element not found.")
+        self.assertFalse(self.backend.has_ipv6_enabled("Ethernet 4"))
+
+    @patch.object(WindowsDNSBackend, "_run_cmd")
+    def test_ipv6_placeholder_filtering_and_continuation_lines(self, mock_cmd):
+        """Verifies fec0:0:0:ffff::1..3 placeholders are ignored and hex-leading continuation lines parse."""
+        config_stdout = """
+Configuration for interface "Wi-Fi"
+    DHCP enabled:                         Yes
+    IP Address:                           192.168.1.50
+    Default Gateway:                      192.168.1.1
+    DNS servers configured through DHCP:  192.168.1.1
+"""
+        v6_ifaces_stdout = """
+Idx     Met         MTU          State                Name
+---  ----------  ----------  ------------  ---------------------------
+  6          55        1500  connected     Wi-Fi
+"""
+        v6_dns_stdout = """
+Configuration for interface "Wi-Fi"
+    Statically Configured DNS Servers:    2a10:50c0::ad1:ff
+                                          fe80::1
+    Register with which suffix:           Primary only
+
+Configuration for interface "Ethernet"
+    DNS servers configured through DHCP:  fec0:0:0:ffff::1%1
+                                          fec0:0:0:ffff::2%1
+"""
+        show_stdout = """
+Admin State    State          Type             Interface Name
+-------------------------------------------------------------------------
+Enabled        Connected      Dedicated        Wi-Fi
+Enabled        Disconnected   Dedicated        Ethernet
+"""
+
+        def cmd_side_effect(cmd, **kwargs):
+            if "ipv4" in cmd and "config" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=config_stdout, stderr="")
+            if "ipv6" in cmd and "interfaces" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=v6_ifaces_stdout, stderr="")
+            if "ipv6" in cmd and "dnsservers" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=v6_dns_stdout, stderr="")
+            if "show" in cmd and "interface" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=show_stdout, stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        mock_cmd.side_effect = cmd_side_effect
+        _, _, dns_configs = self.backend.get_all_adapters_and_config()
+
+        wifi = dns_configs["Wi-Fi"]
+        self.assertTrue(wifi["ipv6_enabled"])
+        self.assertTrue(wifi["is_v6_static"])
+        self.assertEqual(wifi["ipv6_servers"], ["2a10:50c0::ad1:ff", "fe80::1"])
+
+    @patch.object(WindowsDNSBackend, "_run_cmd")
+    def test_set_dns_ipv6_only_and_graceful_unavailable_ipv6(self, mock_cmd):
+        """Verifies IPv6-only apply and graceful IPv4 preservation when IPv6 is disabled."""
+        mock_cmd.return_value = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+
+        # 1. IPv6-only works when IPv6 is enabled
+        with patch.object(self.backend, "has_ipv6_enabled", return_value=True):
+            ok, msg = self.backend.set_dns(
+                adapter_name="Wi-Fi",
+                dns1=None,
+                ipv6_1="2606:4700:4700::1113",
+                ipv6_2="2606:4700:4700::1003",
+            )
+            self.assertTrue(ok)
+            calls = [c[0][0] for c in mock_cmd.call_args_list]
+            self.assertFalse(any("ipv4" in c for c in calls))
+            self.assertTrue(any("address=2606:4700:4700::1113" in c for c in calls))
+
+        mock_cmd.reset_mock()
+
+        # 2. IPv6-only fails cleanly when IPv6 is disabled
+        with patch.object(self.backend, "has_ipv6_enabled", return_value=False):
+            ok, msg = self.backend.set_dns(adapter_name="Wi-Fi", dns1=None, ipv6_1="2606:4700:4700::1111")
+            self.assertFalse(ok)
+            self.assertIn("disabled or unavailable", msg.lower())
+
+        mock_cmd.reset_mock()
+
+        # 3. Dual-stack still configures IPv4 cleanly when IPv6 is disabled
+        with patch.object(self.backend, "has_ipv6_enabled", return_value=False):
+            ok, msg = self.backend.set_dns(
+                adapter_name="Wi-Fi",
+                dns1="1.1.1.3",
+                dns2="1.0.0.3",
+                ipv6_1="2606:4700:4700::1113",
+                ipv6_2="2606:4700:4700::1003",
+            )
+            self.assertTrue(ok)
+            self.assertIn("IPv6 skipped", msg)
+            calls = [c[0][0] for c in mock_cmd.call_args_list]
+            self.assertTrue(any("address=1.1.1.3" in c for c in calls))
+            self.assertFalse(any("address=2606:4700:4700::1113" in c for c in calls))
 
     @patch.object(WindowsDNSBackend, "_run_cmd")
     def test_windows_11_doh_encryption(self, mock_cmd):

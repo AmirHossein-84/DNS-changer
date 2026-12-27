@@ -150,21 +150,96 @@ class TestStorage(unittest.TestCase):
         self.assertEqual(storage.identify_dns_provider(["172.29.2.100"]), "Host Iran")
 
     def test_find_provider_by_query_strict_validation(self):
-        """Tests strict query resolution: custom IPs, fuzzy names, rejecting invalid IPs."""
-        # Valid custom IP
+        """Tests strict query resolution: IPv4, IPv6, mixed IPs, fuzzy names, and rejecting invalid IPs."""
+        # Valid custom IPv4
         res_ip = storage.find_provider_by_query("1.1.1.1, 1.0.0.1")
         self.assertIsNotNone(res_ip)
         self.assertEqual(res_ip["dns1"], "1.1.1.1")
         self.assertEqual(res_ip["dns2"], "1.0.0.1")
+
+        # Valid IPv6-only custom query
+        res_v6 = storage.find_provider_by_query("2606:4700:4700::1111, 2606:4700:4700::1001")
+        self.assertIsNotNone(res_v6)
+        self.assertEqual(res_v6["dns1"], "")
+        self.assertEqual(res_v6["ipv6_1"], "2606:4700:4700::1111")
+        self.assertEqual(res_v6["ipv6_2"], "2606:4700:4700::1001")
+
+        # Valid mixed dual-stack query
+        res_dual = storage.find_provider_by_query("1.1.1.3, 1.0.0.3, 2606:4700:4700::1113, 2606:4700:4700::1003")
+        self.assertIsNotNone(res_dual)
+        self.assertEqual(res_dual["dns1"], "1.1.1.3")
+        self.assertEqual(res_dual["dns2"], "1.0.0.3")
+        self.assertEqual(res_dual["ipv6_1"], "2606:4700:4700::1113")
+        self.assertEqual(res_dual["ipv6_2"], "2606:4700:4700::1003")
 
         # Invalid IP: must return None (not crash, not match partial)
         res_bad = storage.find_provider_by_query("999.999.999.999")
         self.assertIsNone(res_bad)
 
         # Fuzzy name match
-        res_fuzzy = storage.find_provider_by_query("shecan")
+        res_fuzzy = storage.find_provider_by_query("electro")
         self.assertIsNotNone(res_fuzzy)
-        self.assertIn("Shecan", res_fuzzy["name"])
+        self.assertIn("Electro", res_fuzzy["name"])
+
+        # Cloudflare Family match vs standard unfiltered Cloudflare
+        res_cf = storage.find_provider_by_query("cloudflare")
+        self.assertIsNotNone(res_cf)
+        self.assertEqual(res_cf["dns1"], "1.1.1.1")
+
+        res_family = storage.find_provider_by_query("cloudflare family")
+        self.assertIsNotNone(res_family)
+        self.assertEqual(res_family["dns1"], "1.1.1.3")
+
+    def test_canonical_providers_catalog_and_shecan_removal(self):
+        """Verifies Shecan removal, Cloudflare 1.1.1.3 addition, official presets, and no duplicates."""
+        names = [p.name for p in storage.CANONICAL_PROVIDERS]
+        self.assertFalse(any("shecan" in n.lower() for n in names))
+        self.assertFalse(any("shecan" in f.lower() for f in storage.DEFAULT_FAVORITES))
+
+        # Unrelated Iranian providers remain
+        for expected in ("Electro", "403 Online", "Radar Game", "Bogzar DNS", "Gozar DNS", "Host Iran"):
+            self.assertIn(expected, names)
+
+        # Verify Cloudflare, Cloudflare Family (1.1.1.3), Quad9, and Google
+        by_name = {p.name: p for p in storage.CANONICAL_PROVIDERS}
+        cf = by_name["Cloudflare (1.1.1.1)"]
+        self.assertEqual((cf.dns1, cf.dns2, cf.ipv6_1, cf.ipv6_2), ("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001"))
+
+        cf_fam = by_name["Cloudflare Family (1.1.1.3)"]
+        self.assertEqual((cf_fam.dns1, cf_fam.dns2, cf_fam.ipv6_1, cf_fam.ipv6_2), ("1.1.1.3", "1.0.0.3", "2606:4700:4700::1113", "2606:4700:4700::1003"))
+        self.assertEqual(cf_fam.doh_url, "https://family.cloudflare-dns.com/dns-query")
+
+        q9 = by_name["Quad9 (Malware Block)"]
+        self.assertEqual((q9.dns1, q9.dns2, q9.ipv6_1, q9.ipv6_2), ("9.9.9.9", "149.112.112.112", "2620:fe::fe", "2620:fe::9"))
+
+        gg = by_name["Google Public DNS"]
+        self.assertEqual((gg.dns1, gg.dns2, gg.ipv6_1, gg.ipv6_2), ("8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844"))
+
+        # No duplicate primary/secondary IPv4 pairs
+        pairs = [(p.dns1, p.dns2) for p in storage.CANONICAL_PROVIDERS]
+        self.assertEqual(len(pairs), len(set(pairs)))
+
+    def test_custom_ipv6_only_profile_and_provider_matching(self):
+        """Verifies IPv6-only custom profiles are preserved, saved, and identified."""
+        ok = storage.add_custom_dns("My IPv6 DNS", "", ipv6_1="2606:4700:4700::1113", ipv6_2="2606:4700:4700::1003")
+        self.assertTrue(ok)
+
+        all_provs = storage.get_all_providers(pin_favorites=False)
+        custom = next((p for p in all_provs if p["name"] == "My IPv6 DNS"), None)
+        self.assertIsNotNone(custom)
+        self.assertEqual(custom["dns1"], "")
+        self.assertEqual(custom["ipv6_1"], "2606:4700:4700::1113")
+
+        # IPv6-only provider identification
+        self.assertEqual(
+            storage.identify_dns_provider([], ipv6_ips=["2620:fe::fe", "2620:fe::9"]),
+            "Quad9 (Malware Block)",
+        )
+
+        # History deduplication respects IPv6 changes
+        storage.push_dns_history("Wi-Fi", {"servers": ["1.1.1.1"], "ipv6_servers": [], "is_dhcp": False})
+        storage.push_dns_history("Wi-Fi", {"servers": ["1.1.1.1"], "ipv6_servers": ["2606:4700:4700::1111"], "is_dhcp": False, "is_v6_static": True})
+        self.assertEqual(len(storage.get_history_stack("Wi-Fi")), 2)
 
     def test_export_and_import_profiles(self):
         """Tests profile export and schema/IP-validated import."""

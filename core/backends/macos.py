@@ -65,7 +65,10 @@ class MacOSDNSBackend(DNSBackend):
 
             # Query service network info
             info_res = self._run_cmd(["networksetup", "-getinfo", s_name], timeout=3.0)
+            ipv6_enabled = True
             if info_res.returncode == 0:
+                if "IPv6: Off" in info_res.stdout:
+                    ipv6_enabled = False
                 for line in info_res.stdout.splitlines():
                     if "IP address:" in line:
                         for ip in IPV4_PATTERN.findall(line):
@@ -124,6 +127,8 @@ class MacOSDNSBackend(DNSBackend):
                 "is_static": is_static,
                 "is_dhcp": is_dhcp,
                 "is_router_default": is_router_default,
+                "is_v6_static": bool(static_v6),
+                "ipv6_enabled": ipv6_enabled,
                 "ips": iface_ips,
                 "gateways": gateway_ips,
             }
@@ -198,7 +203,7 @@ class MacOSDNSBackend(DNSBackend):
     def set_dns(
         self,
         adapter_name: str,
-        dns1: str,
+        dns1: Optional[str] = None,
         dns2: Optional[str] = None,
         ipv6_1: Optional[str] = None,
         ipv6_2: Optional[str] = None,
@@ -208,37 +213,77 @@ class MacOSDNSBackend(DNSBackend):
         enable_encrypted: bool = False,
         dry_run: bool = False,
     ) -> Tuple[bool, str]:
-        """Sets macOS IPv4 and IPv6 DNS servers, verifying return codes strictly."""
-        if not is_valid_ipv4(dns1):
-            return False, f"Invalid primary IPv4 DNS address: {dns1}"
-        if dns2 and not is_valid_ipv4(dns2):
-            return False, f"Invalid secondary IPv4 DNS address: {dns2}"
-        if ipv6_1 and not is_valid_ipv6(ipv6_1):
-            return False, f"Invalid primary IPv6 DNS address: {ipv6_1}"
-        if ipv6_2 and not is_valid_ipv6(ipv6_2):
-            return False, f"Invalid secondary IPv6 DNS address: {ipv6_2}"
+        """Sets macOS IPv4 and/or IPv6 DNS servers, verifying return codes strictly."""
+        v4_1 = (dns1 or "").strip()
+        v4_2 = (dns2 or "").strip()
+        v6_1 = (ipv6_1 or "").strip()
+        v6_2 = (ipv6_2 or "").strip()
 
-        cmd = ["networksetup", "-setdnsservers", adapter_name, dns1]
-        if dns2 and dns2.strip():
-            cmd.append(dns2.strip())
+        if not v4_1 and not v6_1:
+            return False, "At least one IPv4 or IPv6 DNS address must be provided."
 
-        res = self._run_cmd(cmd, dry_run=dry_run)
-        if res.returncode != 0:
-            return False, f"Failed to set macOS DNS: {res.stderr or res.stdout}"
+        if v4_1 and not is_valid_ipv4(v4_1):
+            return False, f"Invalid primary IPv4 DNS address: {v4_1}"
+        if v4_2 and not is_valid_ipv4(v4_2):
+            return False, f"Invalid secondary IPv4 DNS address: {v4_2}"
+        if v6_1 and not is_valid_ipv6(v6_1):
+            return False, f"Invalid primary IPv6 DNS address: {v6_1}"
+        if v6_2 and not is_valid_ipv6(v6_2):
+            return False, f"Invalid secondary IPv6 DNS address: {v6_2}"
+
+        if v4_1:
+            cmd = ["networksetup", "-setdnsservers", adapter_name, v4_1]
+            if v4_2:
+                cmd.append(v4_2)
+
+            res = self._run_cmd(cmd, dry_run=dry_run)
+            if res.returncode != 0:
+                return False, f"Failed to set macOS DNS: {res.stderr or res.stdout}"
+
+        warning_note = ""
+        v6_configured = False
+        apply_v6 = bool(v6_1) and (not v4_1 or ipv6_mode != "preserve")
 
         # Handle IPv6 DNS configuration / leak prevention
-        if ipv6_1 and ipv6_1.strip() and ipv6_mode != "preserve":
-            cmd_v6 = ["networksetup", "-setv6dnsservers", adapter_name, ipv6_1.strip()]
-            if ipv6_2 and ipv6_2.strip():
-                cmd_v6.append(ipv6_2.strip())
-            res_v6 = self._run_cmd(cmd_v6, dry_run=dry_run)
-            if res_v6.returncode != 0:
-                return False, f"Failed to set macOS IPv6 DNS: {res_v6.stderr or res_v6.stdout}"
-        elif not ipv6_1 and ipv6_mode == "clear_on_ipv4_only":
+        if apply_v6:
+            if not dry_run and not self.has_ipv6_enabled(adapter_name):
+                if not v4_1:
+                    return False, f"IPv6 is disabled or unavailable on adapter '{adapter_name}'."
+                warning_note = f" (IPv6 skipped: IPv6 disabled/unavailable on '{adapter_name}')."
+            else:
+                cmd_v6 = ["networksetup", "-setv6dnsservers", adapter_name, v6_1]
+                if v6_2:
+                    cmd_v6.append(v6_2)
+                res_v6 = self._run_cmd(cmd_v6, dry_run=dry_run)
+                if res_v6.returncode != 0:
+                    err_v6 = (res_v6.stderr or res_v6.stdout or "Unknown error").strip()
+                    if not v4_1:
+                        return False, f"Failed to set macOS IPv6 DNS: {err_v6}"
+                    warning_note = f" (IPv6 skipped: {err_v6})."
+                else:
+                    v6_configured = True
+        elif not v6_1 and v4_1 and ipv6_mode == "clear_on_ipv4_only":
             self._run_cmd(["networksetup", "-setv6dnsservers", adapter_name, "empty"], dry_run=dry_run)
 
         self.flush_dns_cache(dry_run=dry_run)
-        return True, f"Successfully set DNS to {dns1}" + (f", {dns2}" if dns2 else "")
+        parts = []
+        if v4_1:
+            parts.append(f"IPv4: {v4_1}" + (f", {v4_2}" if v4_2 else ""))
+        if v6_configured and v6_1:
+            parts.append(f"IPv6: {v6_1}" + (f", {v6_2}" if v6_2 else ""))
+        return True, f"Successfully set DNS ({' | '.join(parts)}){warning_note}"
+
+    def clear_ipv6_dns(self, adapter_name: str, dry_run: bool = False) -> Tuple[bool, str]:
+        """Resets macOS IPv6 DNS to automatic (DHCPv6/RA) without altering IPv4."""
+        if not dry_run and not self.has_ipv6_enabled(adapter_name):
+            return False, f"IPv6 is disabled or unavailable on adapter '{adapter_name}'."
+
+        res = self._run_cmd(["networksetup", "-setv6dnsservers", adapter_name, "empty"], dry_run=dry_run)
+        if res.returncode != 0:
+            return False, f"Failed to clear IPv6 DNS: {res.stderr or res.stdout}"
+
+        self.flush_dns_cache(dry_run=dry_run)
+        return True, f"Successfully reset IPv6 DNS for '{adapter_name}' to Automatic (DHCPv6)."
 
     def clear_dns(self, adapter_name: str, dry_run: bool = False) -> Tuple[bool, str]:
         """Resets macOS IPv4 and IPv6 DNS to automatic (DHCP)."""

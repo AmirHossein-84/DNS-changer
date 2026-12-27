@@ -18,14 +18,16 @@ def _apply_provider_with_spinner(
     provider: Dict[str, Any],
     current_dns: Dict[str, Any],
     settings: AppSettings,
+    ipv6_only: bool = False,
 ) -> bool:
     """Applies DNS provider settings with a live spinner, safe rollback, and feedback."""
-    dns1 = provider["dns1"]
-    dns2 = provider.get("dns2")
-    ipv6_1 = provider.get("ipv6_1")
-    ipv6_2 = provider.get("ipv6_2")
+    dns1 = None if ipv6_only else (provider.get("dns1") or None)
+    dns2 = None if ipv6_only else (provider.get("dns2") or None)
+    ipv6_1 = provider.get("ipv6_1") or None
+    ipv6_2 = provider.get("ipv6_2") or None
     doh_url = provider.get("doh_url")
     dot_host = provider.get("dot_host")
+    effective_v6_mode = "dual_stack" if ipv6_only else settings.ipv6_mode
 
     # Save to history stack before modifying
     storage.push_dns_history(adapter_name, current_dns)
@@ -38,7 +40,7 @@ def _apply_provider_with_spinner(
             dns2=dns2,
             ipv6_1=ipv6_1,
             ipv6_2=ipv6_2,
-            ipv6_mode=settings.ipv6_mode,
+            ipv6_mode=effective_v6_mode,
             previous_dns=current_dns,
             verify=settings.safe_rollback,
             enable_encrypted=bool(doh_url or dot_host),
@@ -47,10 +49,8 @@ def _apply_provider_with_spinner(
         )
 
     if ok:
-        sec_str = f", {dns2}" if dns2 else ""
         display.print_success(
-            f"Applied [bold white]{provider['name']}[/bold white] ({dns1}{sec_str}) "
-            f"on [bold cyan]{adapter_name}[/bold cyan] & cache flushed!"
+            f"Applied [bold white]{provider['name']}[/bold white] on [bold cyan]{adapter_name}[/bold cyan]: {msg}"
         )
         return True
     else:
@@ -73,8 +73,8 @@ def handle_quick_input(
     - 0: Reset to DHCP
     - 1..N: Numbered preset
     - Raw IP: '1.1.1.1' or '1.1.1.1, 1.0.0.1' or IPv6 -> applies directly!
-    - Fuzzy/Name: 'shecan', 'elect', 'cloud' -> applies exact or shows select!
-    - Hotkeys: U, P, C, L, B, M, S, F, G, W, O, Q
+    - Fuzzy/Name: 'elect', 'cloud', 'quad9' -> applies exact or shows select!
+    - Hotkeys: V, U, P, C, L, B, M, S, F, G, W, O, Q
     """
     settings = storage.load_settings()
     total = len(providers)
@@ -134,23 +134,18 @@ def handle_quick_input(
             return "continue"
 
         with console.status("[bold cyan]Reverting to previous DNS state...[/bold cyan]"):
-            if prev.get("is_dhcp") or not prev.get("servers"):
-                ok, msg = network.clear_dns(active_adapter)
-            else:
-                servers = prev.get("servers", [])
-                v6_servers = prev.get("ipv6_servers", [])
-                d1 = servers[0]
-                d2 = servers[1] if len(servers) > 1 else None
-                v6_1 = v6_servers[0] if v6_servers else None
-                v6_2 = v6_servers[1] if len(v6_servers) > 1 else None
-                ok, msg = network.set_dns(active_adapter, d1, d2, v6_1, v6_2)
+            ok, msg = network.restore_dns_state(active_adapter, prev)
 
         if ok:
-            display.print_success(f"Reverted '{active_adapter}' to previous DNS ({msg}) & flushed cache!")
+            display.print_success(f"Reverted '{active_adapter}' to previous DNS ({msg})!")
         else:
             display.print_error(f"Failed to revert DNS: {msg}")
         time.sleep(1.5)
         return "refresh"
+
+    elif cmd == "v":
+        changed = handle_ipv6_menu(active_adapter, current_dns)
+        return "refresh" if changed else "continue"
 
     elif cmd == "p":
         handle_pin_favorites(storage.get_all_providers(pin_favorites=False))
@@ -222,7 +217,7 @@ def handle_quick_input(
     if len(matches) > 1:
         import questionary
         choices = [
-            questionary.Choice(f"{p['name']} ({p['dns1']}) • {p.get('category')}", value=p)
+            questionary.Choice(f"{p['name']} ({p.get('dns1') or p.get('ipv6_1', '')}) • {p.get('category')}", value=p)
             for p in matches
         ]
         choices.append(questionary.Choice("⬅️ Cancel", value=None))
@@ -243,7 +238,10 @@ def handle_quick_input(
 
 def handle_current_dns_inspector(adapter_name: str, current_dns: Dict[str, Any]):
     """Displays dedicated current DNS details card and matching preset name."""
-    match = storage.match_dns_provider_details(current_dns.get("servers", []))
+    match = storage.match_dns_provider_details(
+        current_dns.get("servers", []),
+        ipv6_ips=current_dns.get("ipv6_servers", []),
+    )
     display.print_current_dns_inspector(adapter_name, current_dns, match)
     try:
         import questionary
@@ -288,7 +286,7 @@ def handle_pin_favorites(providers: List[Dict[str, Any]]):
         for p in providers:
             is_fav = p["name"] in favorites
             star = "⭐ [Pinned]" if is_fav else "⚪"
-            choices.append(questionary.Choice(f"{star} {p['name']} ({p['dns1']})", value=p["name"]))
+            choices.append(questionary.Choice(f"{star} {p['name']} ({p.get('dns1') or p.get('ipv6_1', '')})", value=p["name"]))
         choices.append(questionary.Choice("⬅️ Done", value="done"))
 
         picked = questionary.select("Toggle Favorite / Pin Status:", choices=choices).ask()
@@ -384,6 +382,109 @@ def handle_benchmark(adapter_name: str, current_dns: Optional[Dict[str, Any]] = 
         _apply_provider_with_spinner(adapter_name, target, current_dns, settings)
 
 
+def handle_ipv6_menu(adapter_name: str, current_dns: Dict[str, Any]) -> bool:
+    """Dedicated interactive IPv6 DNS management menu (apply, custom, reset, policy)."""
+    import questionary
+
+    settings = storage.load_settings()
+    v6_enabled = current_dns.get("ipv6_enabled", network.has_ipv6_enabled(adapter_name))
+    v6_servers = current_dns.get("ipv6_servers", [])
+    v6_status = ", ".join(v6_servers) if v6_servers else ("Automatic (DHCPv6 / RA)" if v6_enabled else "Disabled on Adapter")
+
+    display.print_info(
+        f"IPv6 Status on '[bold cyan]{adapter_name}[/bold cyan]': {v6_status}  |  Policy: [bold yellow]{settings.ipv6_mode}[/bold yellow]"
+    )
+    if not v6_enabled:
+        display.print_warning(
+            f"IPv6 is currently disabled or unavailable on '{adapter_name}'. "
+            "IPv4 DNS will remain unaffected; enable IPv6 on the adapter to apply IPv6 servers."
+        )
+
+    v6_providers = [p for p in storage.get_all_providers() if p.get("ipv6_1")]
+    choices = [
+        questionary.Choice("🌐 Apply IPv6-Only from Built-in / Custom Profile (keeps current IPv4)", value="preset_v6_only"),
+        questionary.Choice("🔀 Apply Dual-Stack Profile (IPv4 + IPv6)", value="preset_dual"),
+        questionary.Choice("✏️ Enter Custom IPv6 DNS Addresses", value="custom_v6"),
+        questionary.Choice("🔄 Reset IPv6 DNS to Automatic (DHCPv6 / RA)", value="clear_v6"),
+        questionary.Choice(f"⚙️ Cycle IPv6 Policy (Current: {settings.ipv6_mode})", value="cycle_mode"),
+        questionary.Choice("⬅️ Back to Main Screen", value="back"),
+    ]
+
+    action = questionary.select("IPv6 DNS Manager:", choices=choices).ask()
+    if not action or action == "back":
+        return False
+
+    if action in ("preset_v6_only", "preset_dual"):
+        if not v6_providers:
+            display.print_warning("No profiles with IPv6 addresses are currently available.")
+            time.sleep(1.5)
+            return False
+        prov_choices = [
+            questionary.Choice(f"{p['name']} ({p['ipv6_1']})", value=p)
+            for p in v6_providers
+        ]
+        prov_choices.append(questionary.Choice("⬅️ Cancel", value=None))
+        picked = questionary.select("Select IPv6 Provider:", choices=prov_choices).ask()
+        if not picked:
+            return False
+        return _apply_provider_with_spinner(
+            adapter_name,
+            picked,
+            current_dns,
+            settings,
+            ipv6_only=(action == "preset_v6_only"),
+        )
+
+    elif action == "custom_v6":
+        v6_1 = questionary.text(
+            "Enter Primary IPv6 DNS (e.g. 2606:4700:4700::1111):",
+            validate=lambda text: True if is_valid_ipv6(text) else "Please enter a valid IPv6 address",
+        ).ask()
+        if not v6_1:
+            return False
+        v6_2 = questionary.text(
+            "Enter Secondary IPv6 DNS (Optional, press Enter to skip):",
+            validate=lambda text: True if not text.strip() or is_valid_ipv6(text) else "Please enter a valid IPv6 address or leave blank",
+        ).ask()
+        custom_v6_prov = {
+            "name": f"Custom IPv6 ({v6_1.strip()})",
+            "dns1": "",
+            "dns2": "",
+            "ipv6_1": v6_1.strip(),
+            "ipv6_2": v6_2.strip() if v6_2 else "",
+        }
+        return _apply_provider_with_spinner(
+            adapter_name,
+            custom_v6_prov,
+            current_dns,
+            settings,
+            ipv6_only=True,
+        )
+
+    elif action == "clear_v6":
+        storage.push_dns_history(adapter_name, current_dns)
+        with console.status("[bold cyan]Resetting IPv6 DNS to Automatic (DHCPv6)...[/bold cyan]"):
+            ok, msg = network.clear_dns_v6(adapter_name)
+        if ok:
+            display.print_success(msg)
+            time.sleep(1.2)
+            return True
+        display.print_error(msg)
+        time.sleep(2.0)
+        return False
+
+    elif action == "cycle_mode":
+        modes = ["dual_stack", "clear_on_ipv4_only", "preserve"]
+        curr_idx = modes.index(settings.ipv6_mode) if settings.ipv6_mode in modes else 0
+        settings.ipv6_mode = modes[(curr_idx + 1) % len(modes)]
+        storage.save_settings(settings)
+        display.print_success(f"IPv6 policy updated to: {settings.ipv6_mode}")
+        time.sleep(1.0)
+        return True
+
+    return False
+
+
 def handle_custom_dns_mgr():
     """Add, Edit, Remove, Export, and Import custom user DNS profiles."""
     import questionary
@@ -410,21 +511,29 @@ def handle_custom_dns_mgr():
                 continue
 
             dns1 = questionary.text(
-                "Enter Primary IPv4 DNS:",
-                validate=lambda text: True if is_valid_ipv4(text) else "Please enter a valid IPv4 address (e.g. 1.1.1.1)",
+                "Enter Primary IPv4 DNS (Optional if adding IPv6-only, press Enter to skip):",
+                validate=lambda text: True if not text.strip() or is_valid_ipv4(text) else "Please enter a valid IPv4 address (e.g. 1.1.1.1) or leave blank",
             ).ask()
-            if not dns1:
+            if dns1 is None:
                 continue
 
-            dns2 = questionary.text(
-                "Enter Secondary IPv4 DNS (Optional, press Enter to skip):",
-                validate=lambda text: True if not text.strip() or is_valid_ipv4(text) else "Please enter a valid IPv4 or leave blank",
-            ).ask()
+            dns2 = ""
+            if dns1.strip():
+                dns2 = questionary.text(
+                    "Enter Secondary IPv4 DNS (Optional, press Enter to skip):",
+                    validate=lambda text: True if not text.strip() or is_valid_ipv4(text) else "Please enter a valid IPv4 or leave blank",
+                ).ask() or ""
 
             ipv6_1 = questionary.text(
-                "Enter Primary IPv6 DNS (Optional, press Enter to skip):",
-                validate=lambda text: True if not text.strip() or is_valid_ipv6(text) else "Please enter a valid IPv6 address or leave blank",
+                "Enter Primary IPv6 DNS (Required if IPv4 skipped, else optional):",
+                validate=lambda text: (
+                    True
+                    if (is_valid_ipv6(text) if not dns1.strip() else (not text.strip() or is_valid_ipv6(text)))
+                    else "Please enter a valid IPv6 address"
+                ),
             ).ask()
+            if ipv6_1 is None:
+                continue
 
             ipv6_2 = questionary.text(
                 "Enter Secondary IPv6 DNS (Optional, press Enter to skip):",
@@ -434,7 +543,7 @@ def handle_custom_dns_mgr():
             doh_url = questionary.text("Enter DoH URL (Optional, e.g. https://dns.example.com/dns-query):").ask()
             desc = questionary.text("Enter Description (Optional):").ask() or "User Custom DNS"
 
-            storage.add_custom_dns(
+            saved = storage.add_custom_dns(
                 name=name.strip(),
                 dns1=dns1.strip(),
                 dns2=dns2.strip() if dns2 else None,
@@ -443,12 +552,15 @@ def handle_custom_dns_mgr():
                 ipv6_2=ipv6_2.strip() if ipv6_2 else None,
                 doh_url=doh_url.strip() if doh_url else None,
             )
-            display.print_success(f"Custom DNS profile '{name}' saved successfully!")
+            if saved:
+                display.print_success(f"Custom DNS profile '{name}' saved successfully!")
+            else:
+                display.print_error("Failed to save custom profile: provide at least one valid IPv4 or IPv6 DNS.")
             time.sleep(1.2)
 
         elif action == "edit":
             edit_choices = [
-                questionary.Choice(f"{c['name']} ({c['dns1']})", value=c)
+                questionary.Choice(f"{c['name']} ({c.get('dns1') or c.get('ipv6_1', '')})", value=c)
                 for c in customs
             ]
             edit_choices.append(questionary.Choice("⬅️ Cancel", value=None))
@@ -458,12 +570,36 @@ def handle_custom_dns_mgr():
 
             old_name = target_profile["name"]
             new_name = questionary.text("Profile Name:", default=old_name).ask() or old_name
-            new_dns1 = questionary.text("Primary IPv4:", default=target_profile.get("dns1", ""), validate=lambda text: True if is_valid_ipv4(text) else "Invalid IPv4").ask()
-            new_dns2 = questionary.text("Secondary IPv4:", default=target_profile.get("dns2", ""), validate=lambda text: True if not text.strip() or is_valid_ipv4(text) else "Invalid IPv4").ask()
-            new_v6_1 = questionary.text("Primary IPv6:", default=target_profile.get("ipv6_1", ""), validate=lambda text: True if not text.strip() or is_valid_ipv6(text) else "Invalid IPv6").ask()
-            new_v6_2 = questionary.text("Secondary IPv6:", default=target_profile.get("ipv6_2", ""), validate=lambda text: True if not text.strip() or is_valid_ipv6(text) else "Invalid IPv6").ask()
-            new_doh = questionary.text("DoH URL:", default=target_profile.get("doh_url", "")).ask()
-            new_desc = questionary.text("Description:", default=target_profile.get("desc", "")).ask()
+            new_dns1 = questionary.text(
+                "Primary IPv4 (blank for IPv6-only):",
+                default=target_profile.get("dns1", ""),
+                validate=lambda text: True if not text.strip() or is_valid_ipv4(text) else "Invalid IPv4",
+            ).ask()
+            if new_dns1 is None:
+                continue
+            new_dns2 = questionary.text(
+                "Secondary IPv4:",
+                default=target_profile.get("dns2", ""),
+                validate=lambda text: True if not text.strip() or is_valid_ipv4(text) else "Invalid IPv4",
+            ).ask() or ""
+            new_v6_1 = questionary.text(
+                "Primary IPv6:",
+                default=target_profile.get("ipv6_1", ""),
+                validate=lambda text: (
+                    True
+                    if (is_valid_ipv6(text) if not new_dns1.strip() else (not text.strip() or is_valid_ipv6(text)))
+                    else "Invalid IPv6"
+                ),
+            ).ask()
+            if new_v6_1 is None:
+                continue
+            new_v6_2 = questionary.text(
+                "Secondary IPv6:",
+                default=target_profile.get("ipv6_2", ""),
+                validate=lambda text: True if not text.strip() or is_valid_ipv6(text) else "Invalid IPv6",
+            ).ask() or ""
+            new_doh = questionary.text("DoH URL:", default=target_profile.get("doh_url", "")).ask() or ""
+            new_desc = questionary.text("Description:", default=target_profile.get("desc", "")).ask() or ""
 
             storage.update_custom_dns(
                 old_name=old_name,
@@ -480,7 +616,7 @@ def handle_custom_dns_mgr():
 
         elif action == "remove":
             remove_choices = [
-                questionary.Choice(f"{c['name']} ({c['dns1']})", value=c["name"])
+                questionary.Choice(f"{c['name']} ({c.get('dns1') or c.get('ipv6_1', '')})", value=c["name"])
                 for c in customs
             ]
             remove_choices.append(questionary.Choice("⬅️ Cancel", value=None))

@@ -6,6 +6,9 @@ Generates autocompletion scripts for Bash, Zsh, and PowerShell.
 
 CLI_FLAGS = [
     "--set", "-s",
+    "--ipv6",
+    "--clear-ipv6",
+    "--ipv6-mode",
     "--auto-best", "-a",
     "--clear", "--dhcp",
     "--undo", "-u",
@@ -35,8 +38,8 @@ CLI_FLAGS = [
 
 PROVIDER_SUGGESTIONS = [
     "cloudflare",
+    "cloudflare-family",
     "google",
-    "shecan",
     "electro",
     "403",
     "radar",
@@ -48,7 +51,7 @@ PROVIDER_SUGGESTIONS = [
     "yandex",
     "dyn",
     "safedns",
-    "openic",
+    "opennic",
 ]
 
 
@@ -69,8 +72,12 @@ _dns_changer_completion() {{
     providers="{providers_str}"
 
     case "$prev" in
-        --set|-s)
+        --set|-s|--ipv6)
             COMPREPLY=( $(compgen -W "$providers" -- "$cur") )
+            return 0
+            ;;
+        --ipv6-mode)
+            COMPREPLY=( $(compgen -W "dual_stack clear_on_ipv4_only preserve" -- "$cur") )
             return 0
             ;;
         --completions)
@@ -98,8 +105,11 @@ complete -F _dns_changer_completion dns-changer dnsc python\\ main.py
 _dns_changer() {
     local -a opts
     opts=(
-        '--set[Apply DNS by preset number, name, or IP]:preset:(cloudflare google shecan electro 403 radar quad9 adguard opendns)'
-        '-s[Apply DNS by preset number, name, or IP]:preset:(cloudflare google shecan electro 403 radar quad9 adguard opendns)'
+        '--set[Apply DNS by preset number, name, or IP]:preset:(cloudflare cloudflare-family google electro 403 radar quad9 adguard opendns)'
+        '-s[Apply DNS by preset number, name, or IP]:preset:(cloudflare cloudflare-family google electro 403 radar quad9 adguard opendns)'
+        '--ipv6[Apply IPv6 DNS by preset name or IPv6 address]:preset:(cloudflare cloudflare-family google quad9 opendns adguard cleanbrowsing)'
+        '--clear-ipv6[Reset adapter IPv6 DNS to Automatic (DHCPv6)]'
+        '--ipv6-mode[Override IPv6 policy]:mode:(dual_stack clear_on_ipv4_only preserve)'
         '--auto-best[Benchmark and auto-connect to fastest provider]'
         '-a[Benchmark and auto-connect to fastest provider]'
         '--clear[Reset adapter DNS to Automatic (DHCP)]'
@@ -152,8 +162,15 @@ Register-ArgumentCompleter -Native -CommandName 'dns-changer', 'dnsc', 'main.py'
     $elements = $commandAst.Elements
     $prev = if ($elements.Count -gt 1) {{ $elements[$elements.Count - 2].Value }} else {{ '' }}
 
-    if ($prev -in @('--set', '-s')) {{
+    if ($prev -in @('--set', '-s', '--ipv6')) {{
         $providers | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+        }}
+        return
+    }}
+
+    if ($prev -eq '--ipv6-mode') {{
+        @('dual_stack', 'clear_on_ipv4_only', 'preserve') | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
             [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
         }}
         return

@@ -145,6 +145,7 @@ def print_status_card(
     previous_dns: Optional[Dict[str, Any]] = None,
     history_depth: int = 0,
     active_ip: Optional[str] = None,
+    ipv6_mode: str = "dual_stack",
 ):
     """
     Renders live system status panel displaying interface, privileges, IPv4/IPv6 DNS, and undo stack.
@@ -191,19 +192,42 @@ def print_status_card(
     )
 
     # IPv6 DNS row
+    ipv6_enabled = current_dns.get("ipv6_enabled", True)
     ipv6_servers = current_dns.get("ipv6_servers", [])
-    if ipv6_servers:
-        v6_str = "  |  ".join(f"[dim green]{ip}[/dim green]" for ip in ipv6_servers[:2])
+    is_v6_static = current_dns.get("is_v6_static", bool(current_dns.get("static_ipv6_servers")))
+    mode_labels = {
+        "dual_stack": "Dual-Stack",
+        "clear_on_ipv4_only": "Clear on IPv4-Only",
+        "preserve": "Preserve IPv6",
+    }
+    mode_label = mode_labels.get(ipv6_mode, ipv6_mode)
+
+    if not ipv6_enabled:
+        v6_str = "[dim yellow]Disabled / Unavailable on Adapter[/dim yellow]"
+        v6_status_str = "[dim]IPv4 Only[/dim]"
+    elif ipv6_servers:
+        v6_color = "bold green" if is_v6_static else "dim green"
+        v6_str = "  |  ".join(f"[{v6_color}]{ip}[/{v6_color}]" for ip in ipv6_servers[:2])
+        v6_kind = "Static IPv6" if is_v6_static else "Auto / DHCPv6"
+        v6_status_str = f"[dim cyan]{v6_kind} • {mode_label}[/dim cyan]"
     else:
-        v6_str = "[dim]Disabled / Clear[/dim]"
+        v6_str = "[italic yellow]Automatic (DHCPv6 / RA)[/italic yellow]"
+        v6_status_str = f"[dim]{mode_label}[/dim]"
     table.add_row(
         f"[bold white]IPv6 DNS:[/bold white] {v6_str}",
-        "[dim]Dual-Stack Ready[/dim]",
+        v6_status_str,
     )
 
     # Undo stack status row
-    if previous_dns and previous_dns.get("servers"):
-        prev_str = ", ".join(previous_dns["servers"])
+    if previous_dns:
+        prev_v4 = previous_dns.get("servers", [])
+        prev_v6 = previous_dns.get("ipv6_servers", [])
+        prev_parts: List[str] = []
+        if prev_v4:
+            prev_parts.append(", ".join(prev_v4))
+        if prev_v6:
+            prev_parts.append("IPv6: " + ", ".join(prev_v6[:2]))
+        prev_str = " | ".join(prev_parts) if prev_parts else "Automatic (DHCP)"
         depth_info = f"{history_depth} in history • " if history_depth > 1 else ""
         table.add_row(
             f"[bold yellow]Previous DNS:[/bold yellow] [dim cyan]{prev_str}[/dim cyan]",
@@ -286,11 +310,11 @@ def print_quick_dns_grid(
                 name2 = f"{act2}{star2}[{name2_style}]{p2['name']}[/{name2_style}]"
 
                 table.add_row(
-                    f"{idx1}.", name1, p1["dns1"],
-                    f"{idx2}.", name2, p2["dns1"],
+                    f"{idx1}.", name1, p1.get("dns1") or p1.get("ipv6_1", ""),
+                    f"{idx2}.", name2, p2.get("dns1") or p2.get("ipv6_1", ""),
                 )
             else:
-                table.add_row(f"{idx1}.", name1, p1["dns1"], "", "", "")
+                table.add_row(f"{idx1}.", name1, p1.get("dns1") or p1.get("ipv6_1", ""), "", "", "")
     else:
         # Compact 1-column layout for narrower terminals
         table.add_column("#", justify="right", style="bold cyan", width=4)
@@ -306,7 +330,7 @@ def print_quick_dns_grid(
             name_style = "bold green" if is_act else ("bold white" if is_fav else "white")
             name_str = f"{act}{star}[{name_style}]{p['name']}[/{name_style}]"
             badge_str = p.get("badge") or p.get("category", "")
-            table.add_row(f"{i}.", name_str, p["dns1"], badge_str)
+            table.add_row(f"{i}.", name_str, p.get("dns1") or p.get("ipv6_1", ""), badge_str)
 
     console.print(table)
 
@@ -318,6 +342,8 @@ def print_quick_dns_grid(
     line1.append("0. Reset DHCP", style="bold green")
     line1.append("  •  ", style="dim white")
     line1.append("1-N / Name / IP: Apply", style="bold cyan")
+    line1.append("  •  ", style="dim white")
+    line1.append("[V] IPv6", style="bold cyan")
     line1.append("  •  ", style="dim white")
     line1.append("[U] Undo", style="bold yellow")
     line1.append("  •  ", style="dim white")
@@ -370,15 +396,22 @@ def print_current_dns_inspector(
 
     servers = current_dns.get("servers", [])
     ipv6_servers = current_dns.get("ipv6_servers", [])
+    ipv6_enabled = current_dns.get("ipv6_enabled", True)
+    is_v6_static = current_dns.get("is_v6_static", bool(current_dns.get("static_ipv6_servers")))
     is_router_default = current_dns.get("is_router_default", False)
     is_static = current_dns.get("is_static", False)
 
     if match_info:
-        dns_str = "  |  ".join(f"[bold green]{ip}[/bold green]" for ip in servers)
+        dns_str = "  |  ".join(f"[bold green]{ip}[/bold green]" for ip in servers) if servers else "[italic yellow]Automatic (DHCP)[/italic yellow]"
         table.add_row("DNS Configuration:", "[bold green]Active DNS Profile[/bold green]")
         table.add_row("IPv4 Server(s):", dns_str)
-        if ipv6_servers:
-            table.add_row("IPv6 Server(s):", "  |  ".join(f"[dim green]{ip}[/dim green]" for ip in ipv6_servers))
+        if not ipv6_enabled:
+            table.add_row("IPv6 Server(s):", "[dim yellow]Disabled / Unavailable on Adapter[/dim yellow]")
+        elif ipv6_servers:
+            v6_label = "Static" if is_v6_static else "Auto / DHCPv6"
+            table.add_row("IPv6 Server(s):", "  |  ".join(f"[bold green]{ip}[/bold green]" for ip in ipv6_servers) + f" [dim]({v6_label})[/dim]")
+        else:
+            table.add_row("IPv6 Server(s):", "[dim]Automatic (DHCPv6 / RA)[/dim]")
         table.add_row("Provider Name:", f"{icon('✨', '[*]')} [bold magenta]{match_info['name']}[/bold magenta]")
         table.add_row("Preset Number:", f"[bold yellow]Preset #{match_info['index']}[/bold yellow]")
         table.add_row("Category:", f"[cyan]{match_info.get('category', 'General')}[/cyan]")
@@ -386,17 +419,22 @@ def print_current_dns_inspector(
             table.add_row("Badge:", f"[dim cyan]{match_info['badge']}[/dim cyan]")
         if match_info.get("desc"):
             table.add_row("Description:", f"[dim white]{match_info['desc']}[/dim white]")
-    elif not servers or is_router_default:
+    elif (not servers or is_router_default) and not ipv6_servers:
         table.add_row("DNS Configuration:", "[italic yellow]Automatic (DHCP / Router Default)[/italic yellow]")
         table.add_row("IPv4 Server(s):", "[dim]Assigned automatically by local router/gateway[/dim]")
+        table.add_row("IPv6 Server(s):", "[dim yellow]Disabled / Unavailable[/dim yellow]" if not ipv6_enabled else "[dim]Automatic (DHCPv6 / RA)[/dim]")
         table.add_row("Matching Preset:", "[dim]None (Default DHCP)[/dim]")
     else:
-        dns_str = "  |  ".join(f"[bold green]{ip}[/bold green]" for ip in servers)
-        config_type = "Static IPv4 DNS" if is_static else "DHCP Assigned DNS"
+        dns_str = "  |  ".join(f"[bold green]{ip}[/bold green]" for ip in servers) if servers else "[italic yellow]Automatic (DHCP)[/italic yellow]"
+        config_type = "Static DNS" if (is_static or is_v6_static) else "DHCP Assigned DNS"
         table.add_row("DNS Configuration:", f"[bold green]{config_type}[/bold green]")
         table.add_row("IPv4 Server(s):", dns_str)
-        if ipv6_servers:
-            table.add_row("IPv6 Server(s):", "  |  ".join(f"[dim green]{ip}[/dim green]" for ip in ipv6_servers))
+        if not ipv6_enabled:
+            table.add_row("IPv6 Server(s):", "[dim yellow]Disabled / Unavailable on Adapter[/dim yellow]")
+        elif ipv6_servers:
+            table.add_row("IPv6 Server(s):", "  |  ".join(f"[bold green]{ip}[/bold green]" for ip in ipv6_servers))
+        else:
+            table.add_row("IPv6 Server(s):", "[dim]Automatic (DHCPv6 / RA)[/dim]")
         table.add_row("Matching Preset:", "[dim yellow]Custom / Unrecognized Provider[/dim yellow]")
 
     console.print()

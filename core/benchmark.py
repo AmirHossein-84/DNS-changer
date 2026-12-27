@@ -103,14 +103,16 @@ def benchmark_provider(
     runs: int = 2,
 ) -> Dict[str, Any]:
     """
-    Tests both primary and secondary DNS for a provider concurrently.
+    Tests both primary and secondary DNS (IPv4, or IPv6 for IPv6-only profiles) concurrently.
     """
-    dns1 = provider.get("dns1", "")
-    dns2 = provider.get("dns2", "")
+    dns1 = (provider.get("dns1") or "").strip()
+    dns2 = (provider.get("dns2") or "").strip()
+    target1 = dns1 or (provider.get("ipv6_1") or "").strip()
+    target2 = dns2 if dns1 else (provider.get("ipv6_2") or "").strip()
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        future1 = executor.submit(test_single_dns_latency, dns1, domain=domain, timeout=timeout, runs=runs)
-        future2 = executor.submit(test_single_dns_latency, dns2, domain=domain, timeout=timeout, runs=runs) if dns2 else None
+        future1 = executor.submit(test_single_dns_latency, target1, domain=domain, timeout=timeout, runs=runs)
+        future2 = executor.submit(test_single_dns_latency, target2, domain=domain, timeout=timeout, runs=runs) if target2 else None
 
         res1 = future1.result()
         res2 = future2.result() if future2 else None
@@ -132,8 +134,8 @@ def benchmark_provider(
         "provider": provider,
         "name": provider["name"],
         "category": provider.get("category", "General"),
-        "dns1": dns1,
-        "dns2": dns2,
+        "dns1": target1,
+        "dns2": target2,
         "res1": res1,
         "res2": res2,
         "status": status,
