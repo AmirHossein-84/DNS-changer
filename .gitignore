@@ -12,19 +12,25 @@ ENV/
 .upx/
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+*.egg-info/
+.eggs/
 *.log
 
 # Distribution / PyInstaller / Executables
 dist/
 build/
+release_assets/
 *.spec
 *.exe
 
 # User Config
 dns_config.json
 
-# IDE
+# IDE / OS
 .vscode/
 .idea/
 *.swp
+.DS_Store
+Thumbs.db
 
