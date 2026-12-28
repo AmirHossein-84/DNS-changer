@@ -13,6 +13,7 @@ from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.widgets import (
     Button,
     DataTable,
@@ -641,8 +642,13 @@ class DNSChangerApp(App[None]):
             self._update_provider_detail(None)
 
     def _update_provider_detail(self, provider: Optional[Dict[str, Any]]) -> None:
-        title = self.query_one("#detail-title", Label)
-        body = self.query_one("#detail-body", Static)
+        if not self.is_running:
+            return
+        try:
+            title = self.query_one("#detail-title", Label)
+            body = self.query_one("#detail-body", Static)
+        except NoMatches:
+            return
         if not provider:
             title.update("No matching providers")
             body.update("Clear the search filter or enter a valid IPv4/IPv6 address and press Enter.")

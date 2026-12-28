@@ -80,6 +80,15 @@ async def _wait_for_workers(app: DNSChangerApp, pilot, timeout: float = 3.0) -> 
             return
 
 
+async def _wait_until(pilot, predicate, timeout: float = 3.0) -> None:
+    """Pumps the pilot event loop until predicate() becomes truthy or timeout expires."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        await pilot.pause(0.05)
+        if predicate():
+            return
+
+
 class TestTextualTUI(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -137,12 +146,12 @@ class TestTextualTUI(unittest.IsolatedAsyncioTestCase):
             # Category filter: IPv6 Capable
             cat_sel = app.query_one("#category-select", Select)
             cat_sel.value = "ipv6"
-            await pilot.pause()
+            await _wait_until(pilot, lambda: app.active_filter == "ipv6")
             self.assertTrue(all(p.get("ipv6_1") for p in app._visible_providers))
 
             # Category filter: Favorites
             cat_sel.value = "favorites"
-            await pilot.pause()
+            await _wait_until(pilot, lambda: app.active_filter == "favorites")
             fav_names = {p["name"] for p in app._visible_providers}
             self.assertEqual(fav_names, set(storage.get_favorites()))
 
@@ -154,7 +163,7 @@ class TestTextualTUI(unittest.IsolatedAsyncioTestCase):
                 # Filter to Cloudflare (1.1.1.1)
                 search = app.query_one("#search-input", Input)
                 search.value = "1.1.1.1"
-                await pilot.pause()
+                await _wait_until(pilot, lambda: len(app._visible_providers) == 1)
                 table = app.query_one("#providers-table", DataTable)
                 table.focus()
                 await pilot.press("enter")
@@ -279,7 +288,7 @@ class TestTextualTUI(unittest.IsolatedAsyncioTestCase):
                 # Policy change persists
                 policy = app.query_one("#ipv6-policy-select", Select)
                 policy.value = "clear_on_ipv4_only"
-                await pilot.pause()
+                await _wait_until(pilot, lambda: storage.load_settings().ipv6_mode == "clear_on_ipv4_only")
                 self.assertEqual(storage.load_settings().ipv6_mode, "clear_on_ipv4_only")
 
                 # Custom IPv6 apply preserves IPv4 (dns1=None)
@@ -309,7 +318,7 @@ class TestTextualTUI(unittest.IsolatedAsyncioTestCase):
             app.screen.query_one("#prof-name", Input).value = "BadV6"
             app.screen.query_one("#prof-v6-1", Input).value = "not-an-ipv6"
             app.screen.query_one("#prof-save", Button).press()
-            await pilot.pause()
+            await _wait_until(pilot, lambda: "Invalid" in str(app.screen.query_one("#prof-error", Static).render()))
             self.assertIsInstance(app.screen, ProfileEditorModal)
             self.assertIn("Invalid", str(app.screen.query_one("#prof-error", Static).render()))
 
@@ -317,7 +326,7 @@ class TestTextualTUI(unittest.IsolatedAsyncioTestCase):
             app.screen.query_one("#prof-name", Input).value = "MyV6Only"
             app.screen.query_one("#prof-v6-1", Input).value = "2606:4700:4700::1111"
             app.screen.query_one("#prof-save", Button).press()
-            await pilot.pause()
+            await _wait_until(pilot, lambda: len(storage.load_custom_dns()) == 1)
             self.assertEqual(len(storage.load_custom_dns()), 1)
             self.assertEqual(storage.load_custom_dns()[0]["name"], "MyV6Only")
 
@@ -327,7 +336,7 @@ class TestTextualTUI(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(app.screen, ExportImportModal)
             app.screen.query_one("#path-input", Input).value = export_path
             app.screen.query_one("#path-ok", Button).press()
-            await pilot.pause()
+            await _wait_until(pilot, lambda: Path(export_path).exists())
             self.assertTrue(Path(export_path).exists())
             exported = json.loads(Path(export_path).read_text(encoding="utf-8"))
             self.assertEqual(exported["custom_dns"][0]["name"], "MyV6Only")
@@ -338,7 +347,7 @@ class TestTextualTUI(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(app.screen, ProfileEditorModal)
             app.screen.query_one("#prof-desc", Input).value = "Updated desc"
             app.screen.query_one("#prof-save", Button).press()
-            await pilot.pause()
+            await _wait_until(pilot, lambda: storage.load_custom_dns() and storage.load_custom_dns()[0]["desc"] == "Updated desc")
             self.assertEqual(storage.load_custom_dns()[0]["desc"], "Updated desc")
 
             # Delete profile via ConfirmModal
@@ -346,7 +355,7 @@ class TestTextualTUI(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertIsInstance(app.screen, ConfirmModal)
             app.screen.query_one("#confirm-ok", Button).press()
-            await pilot.pause()
+            await _wait_until(pilot, lambda: len(storage.load_custom_dns()) == 0)
             self.assertEqual(storage.load_custom_dns(), [])
 
             # Import back from JSON
@@ -355,7 +364,7 @@ class TestTextualTUI(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(app.screen, ExportImportModal)
             app.screen.query_one("#path-input", Input).value = export_path
             app.screen.query_one("#path-ok", Button).press()
-            await pilot.pause()
+            await _wait_until(pilot, lambda: len(storage.load_custom_dns()) == 1)
             self.assertEqual(len(storage.load_custom_dns()), 1)
 
     async def test_diagnostics_leak_audit_and_watch(self) -> None:
@@ -437,7 +446,7 @@ class TestTextualTUI(unittest.IsolatedAsyncioTestCase):
             adapter_table = app.screen.query_one("#adapter-table", DataTable)
             adapter_table.move_cursor(row=1)
             app.screen.query_one("#adapter-select", Button).press()
-            await pilot.pause()
+            await _wait_until(pilot, lambda: app.active_adapter == "Ethernet")
             self.assertEqual(app.active_adapter, "Ethernet")
 
             # Settings save
@@ -450,7 +459,7 @@ class TestTextualTUI(unittest.IsolatedAsyncioTestCase):
             btn_save.scroll_visible()
             await pilot.pause()
             btn_save.press()
-            await pilot.pause(0.3)
+            await _wait_until(pilot, lambda: storage.load_settings().benchmark_domain == "example.com")
             saved = storage.load_settings()
             self.assertEqual(saved.benchmark_domain, "example.com")
             self.assertEqual(saved.watch_interval_sec, 15)
