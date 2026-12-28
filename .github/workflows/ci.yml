@@ -2,7 +2,7 @@ name: 🧪 CI Matrix (Test & Lint)
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, 'feat/**', 'feature/**', 'fix/**' ]
   pull_request:
     branches: [ main, master ]
 
@@ -41,3 +41,64 @@ jobs:
       - name: 🧪 Run Pytest test suite
         run: |
           python -m pytest -v
+
+  package:
+    name: 📦 Package Smoke (${{ matrix.os }})
+    needs: [test]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: 📥 Check out repository
+        uses: actions/checkout@v4
+
+      - name: 🐍 Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: 📦 Install dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: ⚙️ Build standalone executable with PyInstaller
+        shell: bash
+        run: |
+          pyinstaller --console --onefile --noupx --name "DNS-Changer-Smoke" \
+            --collect-all textual \
+            --collect-submodules ui.tui \
+            --exclude-module textual.demo \
+            --clean main.py
+
+      - name: 📏 Report size & smoke test executable (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bin = "dist/DNS-Changer-Smoke.exe"
+          $size = (Get-Item $bin).Length
+          Write-Host ("Binary size: {0} bytes ({1:N2} MB)" -f $size, ($size / 1MB))
+          & $bin --version
+          & $bin --list --json | Out-Null
+          $env:DNS_CHANGER_TUI_SMOKE = "1"
+          $out = & $bin --tui --dry-run
+          Write-Host $out
+          if ($out -notmatch "TUI_SMOKE_OK") { throw "TUI smoke check failed" }
+
+      - name: 📏 Report size & smoke test executable (POSIX)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          BIN="dist/DNS-Changer-Smoke"
+          chmod +x "$BIN"
+          SIZE=$(wc -c < "$BIN" | tr -d ' ')
+          echo "Binary size: ${SIZE} bytes"
+          "$BIN" --version
+          "$BIN" --list --json > /dev/null
+          OUT=$(DNS_CHANGER_TUI_SMOKE=1 "$BIN" --tui --dry-run)
+          echo "$OUT"
+          echo "$OUT" | grep -F "TUI_SMOKE_OK"

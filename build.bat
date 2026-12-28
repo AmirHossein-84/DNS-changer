@@ -26,7 +26,7 @@ echo       * Custom application icon (assets\DNS-Changer.ico)
 echo       * Clean native fast compression
 echo.
 
-pyinstaller --console --uac-admin --onefile --noupx --name "DNS-Changer" --icon="assets\DNS-Changer.ico" --clean main.py
+pyinstaller --console --uac-admin --onefile --noupx --name "DNS-Changer" --icon="assets\DNS-Changer.ico" --collect-all textual --collect-submodules ui.tui --exclude-module textual.demo --clean main.py
 
 if %errorlevel% equ 0 (
     echo.

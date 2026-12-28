@@ -68,6 +68,7 @@ class AppSettings:
     benchmark_domain: str = "cloudflare.com"
     watch_interval_sec: int = 30
     watch_failover_threshold_ms: float = 250.0
+    tui_theme: str = "textual-dark"  # "textual-dark", "textual-light"
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -77,6 +78,14 @@ class AppSettings:
         valid_modes = {"dual_stack", "clear_on_ipv4_only", "preserve"}
         raw_mode = str(data.get("ipv6_mode", "dual_stack")).strip().lower()
         ipv6_mode = raw_mode if raw_mode in valid_modes else "dual_stack"
+
+        raw_theme = str(data.get("tui_theme", "textual-dark")).strip().lower()
+        if raw_theme in ("light", "textual-light"):
+            tui_theme = "textual-light"
+        elif raw_theme in ("dark", "textual-dark"):
+            tui_theme = "textual-dark"
+        else:
+            tui_theme = "textual-dark"
 
         try:
             watch_interval_sec = int(data.get("watch_interval_sec", 30))
@@ -95,6 +104,7 @@ class AppSettings:
             benchmark_domain=str(data.get("benchmark_domain", "cloudflare.com")).strip() or "cloudflare.com",
             watch_interval_sec=watch_interval_sec,
             watch_failover_threshold_ms=watch_failover_threshold_ms,
+            tui_theme=tui_theme,
         )
 
 

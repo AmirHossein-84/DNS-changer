@@ -66,6 +66,9 @@ pyinstaller \
     --noupx \
     --name "DNS-Changer" \
     $ICON_FLAG \
+    --collect-all textual \
+    --collect-submodules ui.tui \
+    --exclude-module textual.demo \
     --clean \
     main.py
 

@@ -31,6 +31,8 @@ CLI_FLAGS = [
     "--export",
     "--import",
     "--completions",
+    "--tui",
+    "--theme",
     "--debug",
     "--version", "-v",
     "--help", "-h",
@@ -82,6 +84,10 @@ _dns_changer_completion() {{
             ;;
         --completions)
             COMPREPLY=( $(compgen -W "bash zsh powershell" -- "$cur") )
+            return 0
+            ;;
+        --theme)
+            COMPREPLY=( $(compgen -W "dark light" -- "$cur") )
             return 0
             ;;
         --category|--tag)
@@ -139,6 +145,8 @@ _dns_changer() {
         '--export[Export custom profiles to JSON]:file:_files'
         '--import[Import custom profiles from JSON]:file:_files'
         '--completions[Generate shell autocompletion script]:shell:(bash zsh powershell)'
+        '--tui[Launch optional advanced interactive Textual TUI]'
+        '--theme[Initial color theme for --tui mode]:theme:(dark light)'
         '--debug[Enable verbose debug logging to stderr]'
         '--version[Show application version and exit]'
         '-v[Show application version and exit]'
@@ -178,6 +186,13 @@ Register-ArgumentCompleter -Native -CommandName 'dns-changer', 'dnsc', 'main.py'
 
     if ($prev -eq '--completions') {{
         @('bash', 'zsh', 'powershell') | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+        }}
+        return
+    }}
+
+    if ($prev -eq '--theme') {{
+        @('dark', 'light') | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
             [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
         }}
         return

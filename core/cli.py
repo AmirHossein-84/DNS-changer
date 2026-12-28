@@ -193,6 +193,17 @@ def create_parser() -> argparse.ArgumentParser:
         help="Generate shell autocompletion script and exit",
     )
     parser.add_argument(
+        "--tui",
+        action="store_true",
+        help="Launch the optional advanced interactive Textual TUI",
+    )
+    parser.add_argument(
+        "--theme",
+        choices=["dark", "light"],
+        default=None,
+        help="Initial color theme for --tui mode (dark or light)",
+    )
+    parser.add_argument(
         "--debug",
         action="store_true",
         help="Enable verbose debug logging to stderr and file",
@@ -264,6 +275,47 @@ def handle_cli(args: Optional[List[str]] = None) -> bool:
         else:
             from ui import display
             display.print_quick_dns_grid(providers, favorites=storage.get_favorites())
+        sys.exit(0)
+
+    # 4.5 Optional Advanced Interactive Textual TUI (lazy-loaded)
+    if parsed.tui:
+        if not parsed.dry_run and not network.IS_LINUX and not network.is_admin():
+            if network.elevate_privileges():
+                return True
+
+        target_adapter: Optional[str] = None
+        if parsed.adapter:
+            adapters, _, _ = network.get_all_adapters_and_config()
+            target_lower = parsed.adapter.strip().lower()
+            for a in adapters:
+                if target_lower in (
+                    a.get("name", "").lower(),
+                    a.get("device", "").lower(),
+                    a.get("uuid", "").lower(),
+                ):
+                    target_adapter = a["name"]
+                    break
+            if not target_adapter:
+                avail = ", ".join(f"'{a['name']}'" for a in adapters)
+                err_msg = f"Network adapter '{parsed.adapter}' not found. Available adapters: {avail}"
+                console.print(f"[bold red]❌ Error: {err_msg}[/bold red]")
+                sys.exit(1)
+
+        try:
+            from ui.tui import launch_tui
+        except ImportError as exc:
+            console.print(
+                f"[bold red]❌ Textual TUI dependency is missing ({exc}). "
+                "Install it with:[/bold red] [bold cyan]pip install textual[/bold cyan]"
+            )
+            sys.exit(1)
+
+        launch_tui(
+            initial_adapter=target_adapter,
+            dry_run=parsed.dry_run,
+            initial_theme=parsed.theme,
+            initial_category=parsed.category,
+        )
         sys.exit(0)
 
     # Check privilege requirement for mutating operations when not dry-run

@@ -366,6 +366,8 @@ def print_quick_dns_grid(
     line2.append("  •  ", style="dim white")
     line2.append("[O] Settings", style="bold yellow")
     line2.append("  •  ", style="dim white")
+    line2.append("[T] TUI", style="bold magenta")
+    line2.append("  •  ", style="dim white")
     line2.append("[Q] Exit", style="bold red")
 
     hotkey_table.add_row(line1)

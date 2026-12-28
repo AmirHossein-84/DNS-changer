@@ -12,7 +12,7 @@
 **A high-speed, modern, cross-platform terminal-based DNS switcher, security auditor, speed benchmark suite, and profile manager for Windows, macOS & Linux.**  
 *Switch DNS in 1 step, benchmark UDP resolution in <0.6s, audit DNS leaks & tampering, pin favorites, and automate via CLI flags.*
 
-[Quick Start](#-quick-start) • [Features](#-key-features) • [CLI Automation](#-cli-automation--headless-mode) • [DNS Providers](#-included-dns-providers) • [Benchmark](#-real-udp-dns-benchmark) • [Leak Test](#-dns-leak--security-audit) • [Hotkeys](#-hotkeys--navigation)
+[Quick Start](#-quick-start) • [Features](#-key-features) • [Advanced TUI](#-optional-advanced-tui---tui) • [CLI Automation](#-cli-automation--headless-mode) • [DNS Providers](#-included-dns-providers) • [Benchmark](#-real-udp-dns-benchmark) • [Leak Test](#-dns-leak--security-audit) • [Hotkeys](#-hotkeys--navigation)
 
 </div>
 
@@ -71,6 +71,55 @@
   * **Native Win32 C API Cache Flushing**: Direct `DnsFlushResolverCache` (0.1ms latency).
   * **Embedded UAC Admin Manifest**: Seamless elevation without duplicate console windows.
   * **Spaces-Safe Adapter Detection**: Handles interfaces with spaces (`"Wi-Fi"`, `"Local Area Connection"`).
+
+---
+
+## 🖥️ Optional Advanced TUI (`--tui`)
+
+DNS Changer Pro keeps its fast Rich/Questionary default menu and headless CLI intact while adding an optional, lazy-loaded interactive TUI powered by [Textual](https://textual.textualize.io/). Ordinary CLI commands never import Textual, so cold startup remains fast.
+
+### Launching
+
+```bash
+# Launch the optional Textual TUI
+python main.py --tui
+# or with standalone executables / installed script:
+DNS-Changer.exe --tui
+dns-changer --tui
+
+# Optional flags
+dns-changer --tui --theme light          # start in light theme (persisted on toggle)
+dns-changer --tui --adapter "Ethernet"   # start on a specific network adapter
+dns-changer --tui --category gaming      # pre-filter provider list
+dns-changer --tui --dry-run              # preview commands without modifying DNS
+```
+
+You can also press **`T`** inside the default quick-switch menu to open the Textual TUI directly.
+
+### Views & Features
+
+| Tab | View | Capabilities |
+| :---: | :--- | :--- |
+| **`1`** | **Providers** | Compact status dashboard, live search/filter, direct IPv4/IPv6 quick apply, favorites pinning, latency column, detail pane, and one-key safe apply. |
+| **`2`** | **IPv6** | Adapter IPv6 status, IPv6 policy selector (`dual_stack`, `clear_on_ipv4_only`, `preserve`), IPv6-only/dual-stack presets, custom IPv6 form, and DHCPv6 reset. |
+| **`3`** | **Profiles** | Add, edit, delete, apply, export, and import custom DNS profiles (IPv4-only, IPv6-only, or dual-stack). |
+| **`4`** | **Diagnostics** | Non-blocking DNS leak, egress IP, NXDOMAIN hijack, and tampering audit; live health monitor with optional auto-failover; cache flush. |
+| **`5`** | **History** | Multi-step undo stack viewer, snapshot restore, and recently used providers. |
+| **`6`** | **Settings** | Safe rollback, auto-exit, DoH/DoT toggle, IPv6 mode, theme, benchmark domain, watch settings, and multi-adapter batch apply. |
+
+### TUI Keyboard Shortcuts
+
+| Key | Action | Key | Action |
+| :---: | :--- | :---: | :--- |
+| **`1`–`6`** | Switch tabs | **`/` / `Ctrl+F`** | Focus search / quick IP input |
+| **`Enter`** | Apply selected DNS / submit IP | **`Esc`** | Clear search / return focus / close modal |
+| **`b`** | Run UDP benchmark (non-blocking) | **`a`** | Auto-Best (benchmark & connect fastest) |
+| **`u`** | Undo previous DNS | **`0`** | Reset adapter DNS to Automatic (DHCP) |
+| **`p`** | Toggle favorite pin | **`s`** | Switch active network adapter |
+| **`f`** | Flush OS DNS cache | **`l`** | Run DNS leak & security audit |
+| **`w`** | Toggle live health watch | **`r`** | Refresh adapters & DNS config |
+| **`t`** | Toggle dark / light theme | **`?` / `F1`** | Keyboard shortcut help modal |
+| **`q` / `Ctrl+Q`** | Quit TUI | | |
 
 ---
 
@@ -267,6 +316,7 @@ DNS Changer Pro is engineered for near-zero latency and instant execution:
 | **`M`** | **Custom DNS** | Opens manager to add, edit, or delete your own custom DNS servers. |
 | **`S`** | **Switch Adapter** | Switch between Wi-Fi, Ethernet, VPN, or virtual adapters. |
 | **`F`** | **Flush Cache** | Manually flushes Windows DNS resolver cache via native Win32 API. |
+| **`T`** | **Advanced TUI** | Launches the optional interactive Textual TUI (`--tui`). |
 | **`Q`** | **Exit** | Exits the program without making any changes. |
 
 ---
@@ -341,7 +391,12 @@ DNS-changer/
 ├── ui/
 │   ├── __init__.py
 │   ├── display.py             # Rich UI, responsive grid, latency bars
-│   └── menu.py                # Interactive TUI, fuzzy search, settings
+│   ├── menu.py                # Default quick-switch menu & prompts
+│   └── tui/                   # Optional lazy-loaded Textual interactive TUI
+│       ├── __init__.py        # launch_tui() & headless smoke check
+│       ├── app.py             # Main DNSChangerApp (6 tabs & async workers)
+│       ├── modals.py          # Help, adapter, profile editor, import/export, confirm
+│       └── styles.py          # Theme-aware inline CSS (dark & light)
 ├── tests/                     # Comprehensive test suite with mocked OS commands
 ├── main.py                    # Clean application entrypoint
 ├── DNS.py                     # Backward-compatible wrapper

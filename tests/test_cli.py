@@ -168,6 +168,71 @@ class TestCLI(unittest.TestCase):
                     cli.handle_cli(["--adapter", "NonExistentEthernet99", "--status"])
                 self.assertEqual(cm.exception.code, 1)
 
+    def test_tui_lazy_dispatch(self):
+        """Verifies --tui dispatches lazily to ui.tui.launch_tui with parsed options."""
+        fake_adapters = [{"name": "Wi-Fi", "state": "Connected", "type": "Wireless"}]
+        with patch("core.network.get_all_adapters_and_config", return_value=(fake_adapters, "Wi-Fi", {})), \
+             patch("ui.tui.launch_tui") as mock_launch:
+            with self.assertRaises(SystemExit) as cm:
+                cli.handle_cli([
+                    "--tui",
+                    "--dry-run",
+                    "--adapter", "Wi-Fi",
+                    "--theme", "light",
+                    "--category", "gaming",
+                ])
+            self.assertEqual(cm.exception.code, 0)
+            mock_launch.assert_called_once_with(
+                initial_adapter="Wi-Fi",
+                dry_run=True,
+                initial_theme="light",
+                initial_category="gaming",
+            )
+
+    def test_tui_missing_dependency_error(self):
+        """Verifies --tui prints a clear actionable error if textual is unavailable."""
+        real_import = __import__
+
+        def fail_tui_import(name, *args, **kwargs):
+            if name == "ui.tui" or name.startswith("textual"):
+                raise ImportError("No module named 'textual'")
+            return real_import(name, *args, **kwargs)
+
+        with patch("builtins.__import__", side_effect=fail_tui_import), \
+             patch("sys.stdout", new_callable=io.StringIO) as mock_out:
+            with self.assertRaises(SystemExit) as cm:
+                cli.handle_cli(["--tui", "--dry-run"])
+            self.assertEqual(cm.exception.code, 1)
+            self.assertIn("pip install textual", mock_out.getvalue())
+
+    def test_cli_does_not_import_textual_on_ordinary_commands(self):
+        """Ensures ordinary CLI invocations keep startup fast by never importing Textual."""
+        import subprocess
+        import sys
+
+        probe = (
+            "import sys, core.cli as cli\n"
+            "try:\n"
+            "    cli.handle_cli(['--version'])\n"
+            "except SystemExit:\n"
+            "    pass\n"
+            "assert 'textual' not in sys.modules, 'textual imported eagerly!'\n"
+            "assert 'ui.tui' not in sys.modules, 'ui.tui imported eagerly!'\n"
+        )
+        res = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, msg=res.stderr or res.stdout)
+
+    def test_completions_include_tui_flags(self):
+        """Verifies bash, zsh, and powershell completions include --tui and --theme."""
+        for shell in ("bash", "zsh", "powershell"):
+            with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
+                with self.assertRaises(SystemExit) as cm:
+                    cli.handle_cli(["--completions", shell])
+                self.assertEqual(cm.exception.code, 0)
+                script = mock_out.getvalue()
+                self.assertIn("--tui", script)
+                self.assertIn("--theme", script)
+
 
 if __name__ == "__main__":
     unittest.main()

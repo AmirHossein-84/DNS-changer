@@ -266,6 +266,20 @@ class TestStorage(unittest.TestCase):
         self.assertFalse(ok_bad)
         self.assertIn("invalid", msg_bad.lower())
 
+    def test_app_settings_tui_theme_normalization(self):
+        """Verifies AppSettings.tui_theme normalization and legacy config compatibility."""
+        from core.models import AppSettings
+
+        self.assertEqual(AppSettings.from_dict({}).tui_theme, "textual-dark")
+        self.assertEqual(AppSettings.from_dict({"tui_theme": "light"}).tui_theme, "textual-light")
+        self.assertEqual(AppSettings.from_dict({"tui_theme": "textual-light"}).tui_theme, "textual-light")
+        self.assertEqual(AppSettings.from_dict({"tui_theme": "dark"}).tui_theme, "textual-dark")
+        self.assertEqual(AppSettings.from_dict({"tui_theme": "unknown-theme"}).tui_theme, "textual-dark")
+
+        s = AppSettings(tui_theme="textual-light")
+        self.assertTrue(storage.save_settings(s))
+        self.assertEqual(storage.load_settings().tui_theme, "textual-light")
+
 
 if __name__ == "__main__":
     unittest.main()

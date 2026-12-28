@@ -203,9 +203,13 @@ jobs:
 
       - name: ⚙️ Compile Standalone Executable with PyInstaller
         run: |
-          pyinstaller --console --uac-admin --onefile --noupx --name "DNS-Changer" --icon="assets/DNS-Changer.ico" --clean main.py
+          pyinstaller --console --uac-admin --onefile --noupx --name "DNS-Changer" --icon="assets/DNS-Changer.ico" --collect-all textual --collect-submodules ui.tui --exclude-module textual.demo --clean main.py
           Move-Item -Path "dist/DNS-Changer.exe" -Destination "dist/DNS-Changer-Windows.exe" -Force
           if (-not (Test-Path "dist/DNS-Changer-Windows.exe")) { throw "Windows binary missing" }
+          $env:DNS_CHANGER_TUI_SMOKE = "1"
+          $out = & "dist/DNS-Changer-Windows.exe" --tui --dry-run
+          Write-Host $out
+          if ($out -notmatch "TUI_SMOKE_OK") { throw "Windows TUI smoke check failed" }
 
       - name: 📤 Upload Windows Artifact
         uses: actions/upload-artifact@v4
@@ -250,7 +254,7 @@ jobs:
             ICON_ARG="--icon=assets/DNS-Changer.icns"
           fi
 
-          pyinstaller --console --onefile --noupx --name "DNS-Changer" $ICON_ARG --clean main.py
+          pyinstaller --console --onefile --noupx --name "DNS-Changer" $ICON_ARG --collect-all textual --collect-submodules ui.tui --exclude-module textual.demo --clean main.py
 
           cat << 'EOF' > dist/DNS-Changer.command
           #!/usr/bin/env bash
@@ -267,6 +271,7 @@ jobs:
 
           chmod +x dist/DNS-Changer dist/DNS-Changer.command
           ./dist/DNS-Changer --version | grep -F "v${{ needs.determine-version.outputs.version }}"
+          DNS_CHANGER_TUI_SMOKE=1 ./dist/DNS-Changer --tui --dry-run | grep -F "TUI_SMOKE_OK"
 
           cd dist
           zip -r DNS-Changer-macOS-arm64.zip DNS-Changer DNS-Changer.command
@@ -310,9 +315,10 @@ jobs:
 
       - name: ⚙️ Compile Standalone Linux Binary & Tarball
         run: |
-          pyinstaller --console --onefile --noupx --name "DNS-Changer" --clean main.py
+          pyinstaller --console --onefile --noupx --name "DNS-Changer" --collect-all textual --collect-submodules ui.tui --exclude-module textual.demo --clean main.py
           chmod +x dist/DNS-Changer
           ./dist/DNS-Changer --version | grep -F "v${{ needs.determine-version.outputs.version }}"
+          DNS_CHANGER_TUI_SMOKE=1 ./dist/DNS-Changer --tui --dry-run | grep -F "TUI_SMOKE_OK"
           cp dist/DNS-Changer dist/DNS-Changer-Linux-x86_64
           cd dist
           tar -czvf DNS-Changer-Linux.tar.gz DNS-Changer

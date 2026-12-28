@@ -192,6 +192,16 @@ def handle_quick_input(
         handle_settings_menu()
         return "refresh"
 
+    elif cmd in ("t", "tui"):
+        try:
+            from ui.tui import launch_tui
+        except ImportError as exc:
+            display.print_error(f"Textual TUI dependency missing ({exc}). Install with: pip install textual")
+            time.sleep(2.0)
+            return "continue"
+        launch_tui(initial_adapter=active_adapter)
+        return "refresh"
+
     elif cmd in ("q", "exit", "quit"):
         return "exit"
 
